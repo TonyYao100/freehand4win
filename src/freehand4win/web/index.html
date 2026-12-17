@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="fh4w-token" content="__FH4W_TOKEN__">
+  <meta name="fh4w-version" content="__FH4W_VERSION__">
+  <title>freehand4win</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row" id="brandHome" title="freehand4win">
+          <svg class="brand-mark" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
+            <rect x="2" y="2" width="24" height="24" rx="7" fill="url(#fhg)"/>
+            <path d="M8.5 18.5c2.2-5.4 4.3-8.7 6.8-9.2 1.6-.3 2.2 1 1.6 2.6-.7 1.8-2.6 3.5-4.1 4.2 1.9-.6 4.7-.9 6.7-.2" fill="none" stroke="#0B0B0C" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="fhg" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#FF9F43"/><stop offset="1" stop-color="#FF6B35"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <span class="brand-name">freehand<span class="brand-win">4win</span></span>
+        </div>
+        <button id="btnCollapseSidebar" class="icon-btn" title="Toggle sidebar">
+          <svg viewBox="0 0 20 20" width="16" height="16"><path d="M3 4h14v12H3V4zm5 1v10h8V5H8z" fill="currentColor"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="btnNewChat" class="primary-action-btn">
+          <span class="plus-icon">+</span>
+          <span data-i18n="new_chat">新建会话</span>
+        </button>
+        <button id="btnSearch" class="ghost-action-btn" title="Ctrl+K">
+          <svg viewBox="0 0 20 20" width="15" height="15"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span data-i18n="search">搜索</span>
+          <kbd class="kbd">Ctrl+K</kbd>
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">
+        <span data-i18n="sessions">会话列表</span>
+        <span id="sessionCount" class="badge-muted">0</span>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+
+      <div class="sidebar-footer">
+        <button id="btnSettings" class="ghost-action-btn full">
+          <svg viewBox="0 0 20 20" width="15" height="15"><path d="M10 13a3 3 0 100-6 3 3 0 000 6z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.5v2M10 15.5v2M3.5 10h2M14.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span data-i18n="settings">设置与密钥</span>
+        </button>
+        <button id="btnTheme" class="icon-btn" title="Switch theme">◐</button>
+      </div>
+    </aside>
+
+    <!-- Center Main Area -->
+    <main class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btnOpenSidebar" class="icon-btn hidden" title="Show sidebar">☰</button>
+          <div class="session-heading">
+            <div id="chatTitle" class="chat-title" data-i18n="welcome_short">新会话</div>
+            <div id="chatWorkdir" class="chat-workdir"></div>
+          </div>
+          <button id="btnTrustBadge" class="trust-pill hidden" title="Trust workspace for AGENTS.md & skills"></button>
+        </div>
+        <div class="topbar-right">
+          <button id="btnExport" class="topbar-btn hidden" data-i18n="export_md" title="Export Markdown">导出 MD</button>
+          <button id="btnToggleTerminal" class="topbar-btn" title="Ctrl+J">
+            <span>&gt;_</span> <span data-i18n="terminal">终端</span>
+          </button>
+          <button id="btnTogglePanel" class="topbar-btn active" title="Toggle workbench panel">
+            <span data-i18n="workbench">工作台</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Conversation Viewport -->
+      <section id="chatScroll" class="chat-scroll">
+        <!-- Welcome Screen (when no session or empty session) -->
+        <div id="welcomeView" class="welcome-view">
+          <div class="welcome-hero">
+            <div class="welcome-logo">
+              <svg viewBox="0 0 40 40" width="42" height="42" aria-hidden="true">
+                <rect x="2" y="2" width="36" height="36" rx="10" fill="url(#fhg2)"/>
+                <path d="M11 27c3.3-8.1 6.4-13 10.2-13.8 2.4-.5 3.3 1.5 2.4 3.9-1 2.7-3.9 5.2-6.1 6.3 2.8-.9 7-1.4 10-.3" fill="none" stroke="#0B0B0C" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <defs>
+                  <linearGradient id="fhg2" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#FF9F43"/><stop offset="1" stop-color="#FF6B35"/>
+                  </linearGradient>
+                </defs>
+              </svg>
+              <h1>freehand<span class="brand-win">4win</span></h1>
+            </div>
+            <p class="welcome-tagline" data-i18n="tagline">给模型一个 Windows Shell、它自己的记忆和一块计量表，其余一切由它自己决定。</p>
+
+            <div class="welcome-workdir-box">
+              <label for="welcomeWorkdir" data-i18n="workdir_label">工作目录</label>
+              <div class="workdir-input-row">
+                <input id="welcomeWorkdir" type="text" spellcheck="false" placeholder="D:\path\to\project">
+                <button id="btnApplyWorkdir" class="small-btn" data-i18n="start_here">在此目录新建</button>
+              </div>
+            </div>
+
+            <div id="missingKeyBanner" class="notice-banner hidden">
+              <span data-i18n="missing_key_hint">尚未检测到当前服务商的 API Key，请先在设置中配置（Windows DPAPI 加密存储）。</span>
+              <button id="btnOpenKeySettings" class="small-btn accent" data-i18n="configure_now">立即配置</button>
+            </div>
+
+            <div class="starter-grid">
+              <button class="starter-card" data-prompt="检查当前目录的项目结构、技术栈和 git 状态，给我一个简明概览。">
+                <strong data-i18n="s1_title">项目速览</strong>
+                <span data-i18n="s1_desc">分析目录结构、依赖与 Git 状态</span>
+              </button>
+              <button class="starter-card" data-prompt="运行当前项目的测试套件，如果有失败的用例请定位根因并修复。">
+                <strong data-i18n="s2_title">运行并修复测试</strong>
+                <span data-i18n="s2_desc">执行测试并自动排查报错</span>
+              </button>
+              <button class="starter-card" data-prompt="查看最近的 git diff，检查潜在 bug、边界条件和代码质量问题。">
+                <strong data-i18n="s3_title">审查最近改动</strong>
+                <span data-i18n="s3_desc">基于 Git Diff 做深度 Code Review</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Message Feed -->
+        <div id="messages" class="messages hidden"></div>
+      </section>
+
+      <!-- Usage Meter Strip -->
+      <div id="meterBar" class="meter-bar hidden">
+        <div class="meter-left">
+          <span id="meterTurn">turn 0</span>
+          <span class="sep">·</span>
+          <span id="meterTokens">0 tokens</span>
+          <div class="meter-progress" title="Context window usage">
+            <div id="meterFill" class="meter-fill"></div>
+          </div>
+          <span class="sep">·</span>
+          <span id="meterCached">cached 0</span>
+        </div>
+        <div class="meter-right">
+          <span id="meterCost">$0.00</span>
+          <span class="sep">·</span>
+          <span id="meterElapsed">0.0 min</span>
+        </div>
+      </div>
+
+      <!-- Composer -->
+      <div class="composer-wrap">
+        <div id="attachPreview" class="attach-preview hidden"></div>
+        <div class="composer-box" id="composerBox">
+          <textarea id="composerInput" rows="2" placeholder="输入任务或问题… (Enter 发送，Shift+Enter 换行，支持粘贴/拖入图片)"></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-pills">
+              <label class="icon-btn" title="Attach image (PNG/JPEG/GIF/WebP)">
+                <input id="fileAttach" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+                <svg viewBox="0 0 20 20" width="16" height="16"><path d="M14.5 9.5l-5.3 5.3a3 3 0 01-4.2-4.2l6.4-6.4a2 2 0 112.8 2.8l-6.4 6.4a1 1 0 01-1.4-1.4l5.3-5.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </label>
+              <select id="pillPreset" class="pill-select" title="Provider preset"></select>
+              <select id="pillModel" class="pill-select pill-model-select" title="Select model"></select>
+              <button id="btnRefreshModels" class="icon-btn" type="button" title="从接口拉取模型列表">↻</button>
+              <select id="pillEffort" class="pill-select" title="Reasoning effort">
+                <option value="high">effort: high</option>
+                <option value="xhigh">effort: xhigh</option>
+                <option value="medium">effort: medium</option>
+                <option value="low">effort: low</option>
+                <option value="">effort: off</option>
+              </select>
+              <select id="pillShell" class="pill-select" title="Windows Shell">
+                <option value="auto">shell: auto</option>
+                <option value="pwsh">pwsh (PS7)</option>
+                <option value="powershell">PowerShell 5.1</option>
+                <option value="cmd">cmd.exe</option>
+                <option value="bash">Git Bash</option>
+              </select>
+            </div>
+            <div class="composer-send">
+              <button id="btnStop" class="stop-btn hidden" title="Esc / Stop">■ <span data-i18n="stop">停止</span></button>
+              <button id="btnSend" class="send-btn" title="Enter">
+                <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 15V5m0 0l-4.5 4.5M10 5l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="composer-foot">
+          <span class="warn-dot" title="No sandbox">●</span>
+          <span data-i18n="no_sandbox_note">无沙箱模式：模型执行的命令拥有当前 Windows 用户权限</span>
+        </div>
+      </div>
+
+      <!-- Integrated Windows Terminal Drawer -->
+      <section id="terminalDrawer" class="terminal-drawer hidden">
+        <div class="terminal-head">
+          <div class="terminal-title">
+            <span>&gt;_</span>
+            <span id="termShellLabel">Windows PowerShell</span>
+            <span class="badge-muted" data-i18n="term_isolated">仅用户可见，不自动发给模型</span>
+          </div>
+          <div class="terminal-controls">
+            <button id="btnTermQuote" class="small-btn" data-i18n="quote_to_chat">引用最后输出到对话框</button>
+            <button id="btnTermClear" class="small-btn" data-i18n="clear">清空</button>
+            <button id="btnTermClose" class="icon-btn" title="Close (Ctrl+J)">✕</button>
+          </div>
+        </div>
+        <div id="termOutput" class="terminal-output"></div>
+        <form id="termForm" class="terminal-input-row">
+          <span class="term-prompt">PS&gt;</span>
+          <input id="termInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入 PowerShell / cmd 命令并按 Enter 执行…">
+          <button type="submit" class="small-btn accent" data-i18n="run">运行</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Right Workbench Side Panel -->
+    <aside id="sidePanel" class="side-panel">
+      <div class="panel-header">
+        <div class="segmented" role="tablist">
+          <button class="seg-btn active" data-tab="files" data-i18n="tab_files">文件</button>
+          <button class="seg-btn" data-tab="git" data-i18n="tab_git">变更 <span id="gitCount" class="count-pill hidden">0</span></button>
+          <button class="seg-btn" data-tab="context" data-i18n="tab_context">记忆</button>
+        </div>
+        <button id="btnRefreshPanel" class="icon-btn" title="Refresh">↻</button>
+      </div>
+
+      <!-- Tab: Files -->
+      <div id="paneFiles" class="panel-body">
+        <div id="fileBreadcrumb" class="breadcrumb"></div>
+        <div id="fileListView" class="file-list"></div>
+        <div id="filePreviewView" class="file-preview hidden">
+          <div class="preview-bar">
+            <button id="btnBackFiles" class="small-btn">← <span data-i18n="back">返回</span></button>
+            <span id="previewPath" class="preview-path"></span>
+            <div class="preview-actions">
+              <button id="btnToggleMdRender" class="small-btn hidden">预览/源码</button>
+              <button id="btnMentionFile" class="small-btn" title="Insert path into composer">@引用</button>
+              <button id="btnRevealFile" class="small-btn" title="Show in Windows Explorer">资源管理器</button>
+            </div>
+          </div>
+          <div id="previewContent" class="preview-content"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Git Changes -->
+      <div id="paneGit" class="panel-body hidden">
+        <div id="gitSummary" class="git-summary"></div>
+        <div id="gitFiles" class="git-files"></div>
+        <div id="gitDiff" class="git-diff"></div>
+      </div>
+
+      <!-- Tab: Editable Context (transcript.json) -->
+      <div id="paneContext" class="panel-body hidden">
+        <div class="context-bar">
+          <div class="context-info">
+            <div class="context-title">transcript.json</div>
+            <div id="contextMeta" class="context-meta">—</div>
+          </div>
+          <div class="context-actions">
+            <button id="btnReloadTranscript" class="small-btn" data-i18n="reload">重载</button>
+            <button id="btnSaveTranscript" class="small-btn accent" data-i18n="save">保存修改</button>
+          </div>
+        </div>
+        <p class="context-tip" data-i18n="context_tip">这是模型下一轮将收到的真实上下文。你和模型都可以直接删减、精简或重组它。</p>
+        <textarea id="transcriptEditor" class="transcript-editor" spellcheck="false"></textarea>
+        <div id="transcriptStatus" class="context-status"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h2 data-i18n="settings_title">设置与凭据</h2>
+        <button id="btnCloseSettings" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-card">
+          <h3 data-i18n="sec_model">模型与服务商</h3>
+          <div class="form-row">
+            <label data-i18n="lbl_preset">服务商预设</label>
+            <select id="setPreset"></select>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_protocol">API 协议</label>
+            <select id="setProvider">
+              <option value="openai-chat">openai-chat (OpenAI 兼容 / 中转站推荐)</option>
+              <option value="openai-responses">openai-responses (OpenAI Responses API)</option>
+              <option value="anthropic">anthropic (Anthropic Messages API)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>API Base URL</label>
+            <input id="setApiBase" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_key_env">密钥环境变量名</label>
+            <input id="setKeyEnv" type="text" spellcheck="false" placeholder="OPENAI_API_KEY (本地 Ollama 可留空)">
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_save_key">API Key（DPAPI 加密）</label>
+            <div class="inline-row">
+              <input id="setApiKeyVal" type="password" autocomplete="off" placeholder="粘贴 API Key（保存设置时也会自动加密存储）">
+              <button id="btnSaveKey" class="small-btn accent" type="button" data-i18n="save_key">加密保存</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_model">选择模型</label>
+            <div class="inline-row">
+              <select id="setModelSelect"></select>
+              <button id="btnFetchModels" class="small-btn" type="button" data-i18n="fetch_models">获取模型</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_model_custom">或手动输入模型</label>
+            <input id="setModel" type="text" spellcheck="false" placeholder="从上方下拉选择，或手动填写模型 ID">
+          </div>
+          <div id="modelFetchStatus" class="model-fetch-status"></div>
+          <div id="keyStatusList" class="key-status-list"></div>
+        </div>
+
+        <div class="settings-card">
+          <h3 data-i18n="sec_windows">Windows 运行环境与外观</h3>
+          <div class="form-row">
+            <label data-i18n="lbl_shell">默认 Shell</label>
+            <select id="setShell">
+              <option value="auto">auto (优先 pwsh，否则 PowerShell 5.1)</option>
+              <option value="pwsh">PowerShell 7 (pwsh)</option>
+              <option value="powershell">Windows PowerShell 5.1</option>
+              <option value="cmd">cmd.exe</option>
+              <option value="bash">Git Bash</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_effort">默认推理强度</label>
+            <select id="setEffort">
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="medium">medium</option>
+              <option value="low">low</option>
+              <option value="">off</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_timeout">默认命令超时（秒）</label>
+            <input id="setTimeout" type="number" min="5" max="86400" value="120">
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_theme">界面主题</label>
+            <select id="setTheme">
+              <option value="dark">Dark (深色)</option>
+              <option value="light">Light (浅色)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label data-i18n="lbl_lang">界面语言</label>
+            <select id="setLang">
+              <option value="zh">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span id="settingsMsg" class="settings-msg"></span>
+        <button id="btnSaveSettings" class="primary-action-btn compact" data-i18n="save_settings">保存默认设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Search / Command Palette (Ctrl+K) -->
+  <div id="searchModal" class="modal-backdrop hidden">
+    <div class="palette-dialog">
+      <input id="paletteInput" type="text" placeholder="搜索会话、工作目录或快捷操作…" autocomplete="off">
+      <div id="paletteList" class="palette-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/md.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

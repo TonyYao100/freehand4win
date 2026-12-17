@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+*.tmp
+
+# Local reference clone & sensitive runtime files (never commit)
+upstream-freehand/
+.freehand4win/
+auth.json
+settings.json
+.env
+.env.*
