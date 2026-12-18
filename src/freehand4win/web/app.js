@@ -20,11 +20,12 @@
       back: "返回", reload: "重载", save: "保存修改",
       context_tip: "这是模型下一轮将收到的真实上下文。你和模型都可以直接删减、精简或重组它。",
       settings_title: "设置与凭据", sec_model: "模型与服务商", lbl_preset: "服务商预设",
+      lbl_channels: "已保存渠道（点击切换 / 编辑）", new_channel: "+ 新增渠道", lbl_channel_name: "渠道名称",
       lbl_protocol: "API 协议", lbl_model: "选择模型", lbl_model_custom: "或手动输入模型", fetch_models: "获取模型",
       lbl_key_env: "密钥环境变量名", lbl_save_key: "API Key（DPAPI 加密）", save_key: "加密保存",
       sec_windows: "Windows 运行环境与外观", lbl_shell: "默认 Shell", lbl_effort: "默认推理强度",
       lbl_timeout: "默认命令超时（秒）", lbl_theme: "界面主题", lbl_lang: "界面语言",
-      save_settings: "保存默认设置", trusted: "已信任目录", untrusted: "未信任目录（点此信任）",
+      save_settings: "保存并应用", trusted: "已信任目录", untrusted: "未信任目录（点此信任）",
       working: "正在执行…", no_git: "当前目录不是 Git 仓库。", clean_git: "工作区干净，暂无未提交改动。",
       no_session_panel: "请先选择或新建一个会话。",
     },
@@ -44,11 +45,12 @@
       back: "Back", reload: "Reload", save: "Save",
       context_tip: "This is the exact context sent on the next call. Both you and the model can edit or trim it.",
       settings_title: "Settings & Credentials", sec_model: "Model & Provider", lbl_preset: "Provider preset",
+      lbl_channels: "Saved channels (click to switch / edit)", new_channel: "+ New channel", lbl_channel_name: "Channel name",
       lbl_protocol: "API protocol", lbl_model: "Select model", lbl_model_custom: "Or custom model ID", fetch_models: "Fetch models",
       lbl_key_env: "API key env var", lbl_save_key: "API key (DPAPI)", save_key: "Encrypt & Save",
       sec_windows: "Windows Runtime & Appearance", lbl_shell: "Default shell", lbl_effort: "Default effort",
       lbl_timeout: "Default timeout (s)", lbl_theme: "Theme", lbl_lang: "Language",
-      save_settings: "Save defaults", trusted: "Trusted folder", untrusted: "Untrusted (click to trust)",
+      save_settings: "Save & Apply", trusted: "Trusted folder", untrusted: "Untrusted (click to trust)",
       working: "Working…", no_git: "Not a Git repository.", clean_git: "Working tree clean.",
       no_session_panel: "Select or start a session first.",
     },
@@ -58,6 +60,9 @@
     app: null,
     sessions: [],
     models: [],
+    editingChannelId: null,
+    fetchModelsSeq: 0,
+    fetchModelsCtrl: null,
     activeId: null,
     session: null,
     confirmDeleteSid: null,
@@ -110,40 +115,105 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
   }
 
-  async function api(method, url, body) {
-    const opts = { method, headers: { "X-FH4W-Token": TOKEN } };
+  async function api(method, url, body, extraOpts = {}) {
+    const opts = { method, headers: { "X-FH4W-Token": TOKEN }, ...extraOpts };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
     const resp = await fetch(url, opts);
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    if (!resp.ok) {
+      const err = new Error(data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    }
     return data;
   }
 
+  function getChannels() {
+    return state.app?.channels || state.app?.settings?.channels || [];
+  }
+
+  function findChannelById(id) {
+    if (!id) return null;
+    return getChannels().find((c) => c.id === id) || null;
+  }
+
+  function findMatchingChannel(cfg) {
+    if (!cfg) return null;
+    const channels = getChannels();
+    if (cfg.channel) {
+      const byId = channels.find((c) => c.id === cfg.channel);
+      if (byId) return byId;
+    }
+    const base = (cfg.api_base || "").trim().replace(/\/+$/, "").toLowerCase();
+    if (base) {
+      const byUrl = channels.find(
+        (c) => (c.api_base || "").trim().replace(/\/+$/, "").toLowerCase() === base && c.provider === cfg.provider
+      );
+      if (byUrl) return byUrl;
+    }
+    return null;
+  }
+
+  function fillComposerChannelSelect() {
+    const sel = $("pillPreset");
+    const presets = state.app?.presets || {};
+    const channels = getChannels();
+    const parts = [];
+    if (channels.length) {
+      const chLbl = state.lang === "zh" ? "已保存渠道" : "Saved channels";
+      const chOpts = channels
+        .map((c) => `<option value="ch:${MD.esc(c.id)}" title="${MD.esc(c.api_base || "")}">★ ${MD.esc(c.name)}</option>`)
+        .join("");
+      parts.push(`<optgroup label="${MD.esc(chLbl)}">${chOpts}</optgroup>`);
+    }
+    const prLbl = state.lang === "zh" ? "内置预设" : "Built-in presets";
+    const prOpts = Object.keys(presets)
+      .map((k) => `<option value="preset:${MD.esc(k)}">${MD.esc(k)}</option>`)
+      .join("");
+    parts.push(`<optgroup label="${MD.esc(prLbl)}">${prOpts}</optgroup>`);
+    sel.innerHTML = parts.join("");
+  }
+
+  function effectiveKeyEnvForCfg(cfg) {
+    const raw = (cfg?.api_key_env || "").trim().toUpperCase();
+    if (raw) return raw;
+    if (cfg?.preset && cfg.preset !== "ollama") {
+      const pEnv = (state.app?.presets?.[cfg.preset]?.api_key_env || "").trim().toUpperCase();
+      if (pEnv && state.app?.key_status?.[pEnv] && state.app.key_status[pEnv] !== "missing") {
+        return pEnv;
+      }
+    }
+    return "";
+  }
+
   // ---- Bootstrap ----
-  async function loadState() {
+  async function loadState({ refreshForm = true } = {}) {
     state.app = await api("GET", "/api/state");
     const presets = state.app.presets || {};
-    const fillSelect = (sel) => {
-      sel.innerHTML = Object.keys(presets)
-        .map((k) => `<option value="${MD.esc(k)}">${MD.esc(k)}</option>`)
-        .join("");
-    };
-    fillSelect($("pillPreset"));
-    fillSelect($("setPreset"));
+    $("setPreset").innerHTML = Object.keys(presets)
+      .map((k) => `<option value="${MD.esc(k)}">${MD.esc(k)}</option>`)
+      .join("");
+    fillComposerChannelSelect();
 
     if (!$("welcomeWorkdir").value) {
       $("welcomeWorkdir").value = state.app.default_cwd || "";
     }
-    syncComposerFromCfg(state.app.settings);
-    updateMissingKeyBanner(state.app.settings);
-    populateSettingsForm();
+    const activeCfg = state.session?.cfg || state.app.settings;
+    syncComposerFromCfg(activeCfg);
+    updateMissingKeyBanner(activeCfg);
+    if (refreshForm) {
+      populateSettingsForm();
+    } else {
+      renderChannelChips();
+      renderKeyStatusChips();
+    }
   }
 
   function updateMissingKeyBanner(cfg) {
-    const env = cfg?.api_key_env;
+    const env = effectiveKeyEnvForCfg(cfg) || (cfg?.api_key_env || "").trim().toUpperCase();
     const status = env ? state.app?.key_status?.[env] : "none";
     const missing = Boolean(env && status === "missing");
     $("missingKeyBanner").classList.toggle("hidden", !missing);
@@ -164,21 +234,42 @@
     }
   }
 
-  async function fetchModels({ api_base, provider, api_key_env, api_key, silent = false, autoSelect = false } = {}) {
+  async function fetchModels({ channel, preset, api_base, provider, api_key_env, api_key, silent = false, autoSelect = false } = {}) {
     const st = $("modelFetchStatus");
+    const seq = ++state.fetchModelsSeq;
+    if (state.fetchModelsCtrl) {
+      try { state.fetchModelsCtrl.abort(); } catch (_) {}
+    }
+    const ctrl = new AbortController();
+    state.fetchModelsCtrl = ctrl;
+
     if (!silent) {
       st.className = "model-fetch-status";
       st.textContent = state.lang === "zh" ? "正在拉取模型列表…" : "Fetching models…";
     }
     try {
-      const res = await api("POST", "/api/models", { api_base, provider, api_key_env, api_key });
+      const res = await api(
+        "POST",
+        "/api/models",
+        { channel, preset, api_base, provider, api_key_env, api_key },
+        { signal: ctrl.signal }
+      );
+      if (seq !== state.fetchModelsSeq) return state.models;
       state.models = res.models || [];
-      let chosen = $("setModel").value.trim() || $("pillModel").value.trim();
-      if ((autoSelect || !chosen || (state.models.length && !state.models.includes(chosen))) && state.models.length) {
-        if (!chosen || autoSelect) chosen = state.models[0];
+      if (res.key_env_used && !$("settingsModal").classList.contains("hidden") && !$("setKeyEnv").value.trim()) {
+        $("setKeyEnv").value = res.key_env_used;
+        renderKeyStatusChips();
+      }
+      let chosen = !$("settingsModal").classList.contains("hidden")
+        ? ($("setModel").value.trim() || $("setModelSelect").value.trim())
+        : ($("pillModel").value.trim() || $("setModel").value.trim());
+      if (state.models.length && (!chosen || (autoSelect && !state.models.includes(chosen)))) {
+        chosen = state.models[0];
       }
       renderModelSelects(chosen);
-      if (autoSelect && chosen) $("setModel").value = chosen;
+      if (autoSelect && chosen && !$("settingsModal").classList.contains("hidden")) {
+        $("setModel").value = chosen;
+      }
       if (!silent) {
         st.className = "model-fetch-status ok";
         st.textContent = state.lang === "zh"
@@ -187,17 +278,29 @@
       }
       return state.models;
     } catch (err) {
+      if (err?.name === "AbortError" || seq !== state.fetchModelsSeq) return [];
       if (!silent) {
         st.className = "model-fetch-status err";
         st.textContent = `✕ ${err.message}`;
       }
       return [];
+    } finally {
+      if (state.fetchModelsCtrl === ctrl) {
+        state.fetchModelsCtrl = null;
+      }
     }
   }
 
   function syncComposerFromCfg(cfg) {
     if (!cfg) return;
-    if (cfg.preset && state.app?.presets?.[cfg.preset]) $("pillPreset").value = cfg.preset;
+    fillComposerChannelSelect();
+    const sel = $("pillPreset");
+    const matchedCh = findMatchingChannel(cfg);
+    if (matchedCh) {
+      sel.value = `ch:${matchedCh.id}`;
+    } else if (cfg.preset && state.app?.presets?.[cfg.preset]) {
+      sel.value = `preset:${cfg.preset}`;
+    }
     renderModelSelects(cfg.model || "");
     $("pillEffort").value = cfg.reasoning_effort || "";
     $("pillShell").value = cfg.shell || "auto";
@@ -257,16 +360,23 @@
   }
 
   async function createSession(workdir) {
-    const savedPreset = state.app?.settings?.preset || "";
-    const pickedPreset = $("pillPreset").value || "";
+    const pickedVal = $("pillPreset").value || "";
     const body = {
       workdir: workdir || $("welcomeWorkdir").value.trim() || state.app?.default_cwd,
       model: $("pillModel").value.trim() || undefined,
       reasoning_effort: $("pillEffort").value || null,
       shell: $("pillShell").value || "auto",
     };
-    if (pickedPreset && pickedPreset !== savedPreset) {
-      body.preset = pickedPreset;
+    if (pickedVal.startsWith("ch:")) {
+      body.channel = pickedVal.slice(3);
+    } else if (pickedVal.startsWith("preset:")) {
+      const pname = pickedVal.slice(7);
+      const savedPreset = state.app?.settings?.preset || "";
+      const savedChannel = state.app?.settings?.channel || null;
+      if (pname && (pname !== savedPreset || savedChannel)) {
+        body.preset = pname;
+        body.force_preset = true;
+      }
     }
     const res = await api("POST", "/api/sessions", body);
     await loadSessions();
@@ -821,30 +931,100 @@
   }
 
   // ---- Settings Modal ----
+  function renderChannelChips() {
+    const box = $("channelChipList");
+    if (!box) return;
+    const channels = getChannels();
+    if (!channels.length) {
+      box.innerHTML = `<span class="channel-empty-hint">${MD.esc(
+        state.lang === "zh"
+          ? "暂无已保存渠道：修改下方 API Base URL 并点「保存并应用」后，即可在主界面直接切换不同渠道。"
+          : "No saved channels yet. Edit API Base URL below and save to switch channels from the main toolbar."
+      )}</span>`;
+      return;
+    }
+    box.innerHTML = channels
+      .map((c) => {
+        const active = c.id === state.editingChannelId ? " active" : "";
+        return (
+          `<span class="channel-chip${active}" data-ch-id="${MD.esc(c.id)}" title="${MD.esc(c.api_base || "")}">` +
+            `<span>${MD.esc(c.name)}</span>` +
+            `<button type="button" class="channel-chip-del" data-del-ch="${MD.esc(c.id)}" title="Delete">✕</button>` +
+          `</span>`
+        );
+      })
+      .join("");
+  }
+
+  function renderKeyStatusChips() {
+    const ks = state.app?.key_status || {};
+    const curEnv = ($("setKeyEnv").value || "").trim().toUpperCase();
+    $("keyStatusList").innerHTML = Object.entries(ks)
+      .map(([env, st]) => {
+        const ok = st === "env" || st === "dpapi";
+        const sel = curEnv && env.toUpperCase() === curEnv ? " selected" : "";
+        const label = st === "env" ? "env" : st === "dpapi" ? "DPAPI" : "missing";
+        const del = st === "dpapi" ? `<button type="button" data-del-key="${MD.esc(env)}" title="Remove">✕</button>` : "";
+        return `<span class="key-chip ${ok ? "ok" : ""}${sel}" data-use-key="${MD.esc(env)}" title="${MD.esc(
+          state.lang === "zh" ? `点击使用 ${env}` : `Click to use ${env}`
+        )}">${MD.esc(env)}: ${label}${del}</span>`;
+      })
+      .join("");
+  }
+
+  function loadChannelIntoForm(ch) {
+    state.editingChannelId = ch.id;
+    $("setChannelName").value = ch.name || "";
+    $("setPreset").value = ch.preset && state.app?.presets?.[ch.preset] ? ch.preset : "openai";
+    $("setProvider").value = ch.provider || "openai-chat";
+    $("setApiBase").value = ch.api_base || "";
+    $("setModel").value = ch.model || "";
+    renderModelSelects(ch.model || "");
+    $("setKeyEnv").value = ch.api_key_env || "";
+    $("setApiKeyVal").value = "";
+    $("modelFetchStatus").textContent = "";
+    $("settingsMsg").textContent = "";
+    renderChannelChips();
+    renderKeyStatusChips();
+  }
+
   function populateSettingsForm() {
     const s = state.app?.settings || {};
+    const matchedCh = findMatchingChannel(s);
+    state.editingChannelId = matchedCh ? matchedCh.id : null;
+    $("setChannelName").value = matchedCh ? (matchedCh.name || "") : "";
     $("setPreset").value = s.preset && state.app?.presets?.[s.preset] ? s.preset : "openai";
     $("setProvider").value = s.provider || "openai-chat";
     $("setApiBase").value = s.api_base || "";
     $("setModel").value = s.model || "";
     renderModelSelects(s.model || "");
-    $("setKeyEnv").value = s.api_key_env || "";
+    const resolvedEnv = effectiveKeyEnvForCfg(s) || s.api_key_env || "";
+    $("setKeyEnv").value = resolvedEnv;
+    $("setApiKeyVal").value = "";
     $("setShell").value = s.shell || "auto";
     $("setEffort").value = s.reasoning_effort || "";
     $("setTimeout").value = s.shell_timeout_s || 120;
     $("setTheme").value = state.theme;
     $("setLang").value = state.lang;
     $("modelFetchStatus").textContent = "";
+    $("settingsMsg").textContent = "";
+    renderChannelChips();
+    renderKeyStatusChips();
+  }
 
-    const ks = state.app?.key_status || {};
-    $("keyStatusList").innerHTML = Object.entries(ks)
-      .map(([env, st]) => {
-        const ok = st === "env" || st === "dpapi";
-        const label = st === "env" ? "env" : st === "dpapi" ? "DPAPI" : "missing";
-        const del = st === "dpapi" ? `<button type="button" data-del-key="${MD.esc(env)}" title="Remove">✕</button>` : "";
-        return `<span class="key-chip ${ok ? "ok" : ""}">${MD.esc(env)}: ${label}${del}</span>`;
-      })
-      .join("");
+  function openSettings() {
+    populateSettingsForm();
+    $("settingsModal").classList.remove("hidden");
+    if ($("setApiBase").value.trim()) {
+      fetchModels({
+        channel: state.editingChannelId || undefined,
+        preset: $("setPreset").value,
+        api_base: $("setApiBase").value.trim(),
+        provider: $("setProvider").value,
+        api_key_env: $("setKeyEnv").value.trim() || null,
+        api_key: $("setApiKeyVal").value.trim(),
+      });
+    }
   }
 
   // ---- Command Palette (Ctrl+K) ----
@@ -859,7 +1039,7 @@
     const low = q.trim().toLowerCase();
     const rows = [
       { label: `+ ${t("new_chat")}`, sub: "Action", run: () => showWelcome() },
-      { label: `⚙ ${t("settings")}`, sub: "Action", run: () => $("settingsModal").classList.remove("hidden") },
+      { label: `⚙ ${t("settings")}`, sub: "Action", run: () => openSettings() },
       { label: `>_ ${t("terminal")}`, sub: "Ctrl+J", run: () => toggleTerminal() },
     ];
     for (const s of state.sessions) {
@@ -885,16 +1065,6 @@
     $("btnNewChat").onclick = showWelcome;
     $("brandHome").onclick = showWelcome;
     $("btnApplyWorkdir").onclick = () => createSession($("welcomeWorkdir").value.trim()).catch((e) => toast(e.message));
-    const openSettings = () => {
-      populateSettingsForm();
-      $("settingsModal").classList.remove("hidden");
-      fetchModels({
-        api_base: $("setApiBase").value.trim(),
-        provider: $("setProvider").value,
-        api_key_env: $("setKeyEnv").value.trim() || null,
-        api_key: $("setApiKeyVal").value.trim(),
-      });
-    };
     $("btnSettings").onclick = openSettings;
     $("btnOpenKeySettings").onclick = openSettings;
     $("btnCloseSettings").onclick = () => $("settingsModal").classList.add("hidden");
@@ -1012,8 +1182,8 @@
     };
 
     // Inline session config pills
-    const patchSessionCfg = async (patch) => {
-      if (!state.activeId) return;
+    const patchSessionCfg = async (patch, { quiet = false } = {}) => {
+      if (!state.activeId) return { ok: false, status: 0 };
       try {
         const res = await api("PATCH", `/api/sessions/${encodeURIComponent(state.activeId)}/config`, patch);
         state.session.cfg = res.cfg;
@@ -1021,25 +1191,99 @@
         $("termShellLabel").textContent = res.shell?.label || "PowerShell";
         syncComposerFromCfg(res.cfg);
         updateMissingKeyBanner(res.cfg);
-        toast("Session updated");
+        if (!quiet) toast(state.lang === "zh" ? "当前会话配置已更新" : "Session updated");
+        return { ok: true, res };
       } catch (err) {
-        toast(err.message);
+        if (!quiet) toast(err.message);
         if (state.session) syncComposerFromCfg(state.session.cfg);
+        return { ok: false, status: err.status || 0, error: err };
       }
     };
-    $("pillPreset").onchange = () => {
-      const p = state.app?.presets?.[$("pillPreset").value];
-      if (p) renderModelSelects(p.model);
-      if (state.activeId) patchSessionCfg({ preset: $("pillPreset").value });
-      else updateMissingKeyBanner(p);
-      if (p) fetchModels({ api_base: p.api_base, provider: p.provider, api_key_env: p.api_key_env, silent: true });
+    $("pillPreset").onchange = async () => {
+      const val = $("pillPreset").value || "";
+      if (val.startsWith("ch:")) {
+        const cid = val.slice(3);
+        const ch = findChannelById(cid);
+        if (!ch) return;
+        renderModelSelects(ch.model || "");
+        updateMissingKeyBanner(ch);
+        if (state.activeId) {
+          const r = await patchSessionCfg({ channel: ch.id }, { quiet: true });
+          if (r.ok) {
+            await api("PUT", "/api/settings", { channel: ch.id }).catch(() => {});
+            await loadState({ refreshForm: false });
+            toast(state.lang === "zh" ? `已切换渠道：${ch.name}` : `Switched channel: ${ch.name}`);
+          } else if (r.status === 409) {
+            await api("PUT", "/api/settings", { channel: ch.id }).catch(() => {});
+            await loadState({ refreshForm: false });
+            toast(state.lang === "zh"
+              ? `已设为默认渠道「${ch.name}」；当前会话协议不同，请点「新建会话」使用`
+              : `Default channel set to ${ch.name}; start a new chat to switch API protocol`);
+            return;
+          } else {
+            toast(r.error?.message || "Failed to switch channel");
+            return;
+          }
+        } else {
+          await api("PUT", "/api/settings", { channel: ch.id }).catch((e) => toast(e.message));
+          await loadState({ refreshForm: false });
+          toast(state.lang === "zh" ? `已切换渠道：${ch.name}` : `Switched channel: ${ch.name}`);
+        }
+        fetchModels({
+          channel: ch.id,
+          preset: ch.preset || undefined,
+          api_base: ch.api_base,
+          provider: ch.provider,
+          api_key_env: ch.api_key_env || null,
+          silent: true,
+        });
+      } else if (val.startsWith("preset:")) {
+        const pname = val.slice(7);
+        const p = state.app?.presets?.[pname];
+        if (!p) return;
+        renderModelSelects(p.model);
+        updateMissingKeyBanner(p);
+        if (state.activeId) {
+          const r = await patchSessionCfg({ preset: pname }, { quiet: true });
+          if (r.ok) {
+            await api("PUT", "/api/settings", { preset: pname, channel: null }).catch(() => {});
+            await loadState({ refreshForm: false });
+            toast(state.lang === "zh" ? `已切换预设：${pname}` : `Switched preset: ${pname}`);
+          } else if (r.status === 409) {
+            await api("PUT", "/api/settings", { preset: pname, channel: null }).catch(() => {});
+            await loadState({ refreshForm: false });
+            toast(state.lang === "zh"
+              ? `已设为默认预设「${pname}」；当前会话协议不同，请点「新建会话」使用`
+              : `Default preset set to ${pname}; start a new chat to switch API protocol`);
+            return;
+          } else {
+            toast(r.error?.message || "Failed to switch preset");
+            return;
+          }
+        } else {
+          await api("PUT", "/api/settings", { preset: pname, channel: null }).catch((e) => toast(e.message));
+          await loadState({ refreshForm: false });
+          toast(state.lang === "zh" ? `已切换预设：${pname}` : `Switched preset: ${pname}`);
+        }
+        fetchModels({
+          preset: pname,
+          api_base: p.api_base,
+          provider: p.provider,
+          api_key_env: p.api_key_env,
+          silent: true,
+        });
+      }
     };
     $("pillModel").onchange = () => {
-      if (state.activeId) patchSessionCfg({ model: $("pillModel").value.trim() });
+      const m = $("pillModel").value.trim();
+      if (state.activeId) patchSessionCfg({ model: m });
+      else if (m) api("PUT", "/api/settings", { model: m }).then(() => loadState({ refreshForm: false })).catch(() => {});
     };
     $("btnRefreshModels").onclick = async () => {
       const cfg = state.session?.cfg || state.app?.settings || {};
       const models = await fetchModels({
+        channel: cfg.channel || undefined,
+        preset: cfg.preset || undefined,
         api_base: cfg.api_base,
         provider: cfg.provider,
         api_key_env: cfg.api_key_env,
@@ -1105,25 +1349,94 @@
     });
 
     // Settings controls
-    const triggerSettingsFetch = (autoSelect = false) => fetchModels({
-      api_base: $("setApiBase").value.trim(),
-      provider: $("setProvider").value,
-      api_key_env: $("setKeyEnv").value.trim() || null,
-      api_key: $("setApiKeyVal").value.trim(),
-      autoSelect,
-    });
+    const suggestKeyEnv = () => {
+      const cur = $("setKeyEnv").value.trim().toUpperCase();
+      if (cur) return cur;
+      const preset = $("setPreset").value;
+      const pDef = state.app?.presets?.[preset];
+      const base = $("setApiBase").value.trim().replace(/\/+$/, "");
+      const chName = $("setChannelName").value.trim();
+      const isCustom = Boolean(
+        state.editingChannelId || chName || (base && pDef && base !== (pDef.api_base || "").replace(/\/+$/, ""))
+      );
+      if (isCustom && chName) {
+        const slug = chName.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+        if (slug) return `CH_${slug}_API_KEY`;
+      }
+      if (pDef && pDef.api_key_env) return pDef.api_key_env;
+      return "OPENAI_API_KEY";
+    };
+
+    const triggerSettingsFetch = (autoSelect = false) => {
+      const base = $("setApiBase").value.trim();
+      if (!base) return Promise.resolve([]);
+      return fetchModels({
+        channel: state.editingChannelId || undefined,
+        preset: $("setPreset").value,
+        api_base: base,
+        provider: $("setProvider").value,
+        api_key_env: $("setKeyEnv").value.trim() || null,
+        api_key: $("setApiKeyVal").value.trim(),
+        autoSelect,
+      });
+    };
+
+    $("btnNewChannel").onclick = () => {
+      state.editingChannelId = null;
+      $("setChannelName").value = "";
+      $("setProvider").value = "openai-chat";
+      $("setApiBase").value = "";
+      $("setKeyEnv").value = "";
+      $("setApiKeyVal").value = "";
+      $("setModel").value = "";
+      state.models = [];
+      renderModelSelects("");
+      $("modelFetchStatus").textContent = "";
+      $("settingsMsg").textContent = "";
+      renderChannelChips();
+      renderKeyStatusChips();
+      $("setChannelName").focus();
+    };
+
+    $("channelChipList").onclick = async (e) => {
+      const del = e.target.closest("[data-del-ch]");
+      if (del) {
+        e.stopPropagation();
+        const cid = del.dataset.delCh;
+        try {
+          await api("DELETE", `/api/channels/${encodeURIComponent(cid)}`);
+          if (state.editingChannelId === cid) state.editingChannelId = null;
+          await loadState({ refreshForm: false });
+          renderChannelChips();
+          toast(state.lang === "zh" ? "渠道已删除" : "Channel deleted");
+        } catch (err) { toast(err.message); }
+        return;
+      }
+      const chip = e.target.closest("[data-ch-id]");
+      if (!chip) return;
+      const ch = findChannelById(chip.dataset.chId);
+      if (!ch) return;
+      loadChannelIntoForm(ch);
+      triggerSettingsFetch(false);
+    };
+
     $("setPreset").onchange = () => {
       const p = state.app?.presets?.[$("setPreset").value];
       if (!p) return;
+      state.editingChannelId = null;
+      $("setChannelName").value = "";
       $("setProvider").value = p.provider;
       $("setApiBase").value = p.api_base;
       $("setModel").value = p.model;
       renderModelSelects(p.model);
       $("setKeyEnv").value = p.api_key_env || "";
+      renderChannelChips();
+      renderKeyStatusChips();
       triggerSettingsFetch(false);
     };
     $("setApiBase").onchange = () => triggerSettingsFetch(true);
     $("setProvider").onchange = () => triggerSettingsFetch(false);
+    $("setKeyEnv").oninput = () => renderKeyStatusChips();
     $("btnFetchModels").onclick = () => triggerSettingsFetch(false);
     $("setModelSelect").onchange = () => {
       if ($("setModelSelect").value) $("setModel").value = $("setModelSelect").value;
@@ -1133,61 +1446,127 @@
       if (v && state.models.includes(v)) $("setModelSelect").value = v;
     };
     $("btnSaveKey").onclick = async () => {
-      const env_name = $("setKeyEnv").value.trim();
       const key = $("setApiKeyVal").value.trim();
-      if (!env_name || !key) { toast("Provide both env var name and API key"); return; }
+      if (!key) { toast(state.lang === "zh" ? "请先粘贴 API Key" : "Paste an API key first"); return; }
+      const env_name = suggestKeyEnv();
+      $("setKeyEnv").value = env_name;
       try {
         await api("POST", "/api/keys", { env_name, key });
         $("setApiKeyVal").value = "";
-        await loadState();
-        populateSettingsForm();
+        await loadState({ refreshForm: false });
         $("settingsMsg").textContent = `✓ Saved ${env_name} via Windows DPAPI`;
-        await triggerSettingsFetch(true);
+        await triggerSettingsFetch(false);
       } catch (err) { toast(err.message); }
     };
     $("keyStatusList").onclick = async (e) => {
       const b = e.target.closest("[data-del-key]");
-      if (!b) return;
-      await api("DELETE", `/api/keys/${encodeURIComponent(b.dataset.delKey)}`);
-      await loadState();
-      populateSettingsForm();
+      if (b) {
+        e.stopPropagation();
+        await api("DELETE", `/api/keys/${encodeURIComponent(b.dataset.delKey)}`);
+        await loadState({ refreshForm: false });
+        return;
+      }
+      const chip = e.target.closest("[data-use-key]");
+      if (chip) {
+        $("setKeyEnv").value = chip.dataset.useKey;
+        renderKeyStatusChips();
+        triggerSettingsFetch(false);
+      }
     };
     $("btnSaveSettings").onclick = async () => {
       try {
+        const preset = $("setPreset").value;
+        const pDef = state.app?.presets?.[preset];
+        const provider = $("setProvider").value;
+        const apiBase = $("setApiBase").value.trim();
+        if (!apiBase) {
+          toast(state.lang === "zh" ? "请填写 API Base URL" : "API Base URL is required");
+          return;
+        }
+        const channelName = $("setChannelName").value.trim();
         const inlineKey = $("setApiKeyVal").value.trim();
         const chosenModel = $("setModel").value.trim() || $("setModelSelect").value.trim();
-        await api("PUT", "/api/settings", {
-          preset: $("setPreset").value,
-          provider: $("setProvider").value,
-          api_base: $("setApiBase").value.trim(),
+        const isModifiedUrl = Boolean(pDef && apiBase.replace(/\/+$/, "") !== (pDef.api_base || "").replace(/\/+$/, ""));
+        const shouldSaveChannel = Boolean(state.editingChannelId || channelName || isModifiedUrl);
+        let keyEnv = $("setKeyEnv").value.trim().toUpperCase() || null;
+        if (!keyEnv && inlineKey) {
+          keyEnv = suggestKeyEnv();
+        }
+        const payload = {
+          preset,
+          provider,
+          api_base: apiBase,
           model: chosenModel,
-          api_key_env: $("setKeyEnv").value.trim() || null,
+          api_key_env: keyEnv,
           api_key: inlineKey || undefined,
           shell: $("setShell").value,
           reasoning_effort: $("setEffort").value || null,
           shell_timeout_s: Number($("setTimeout").value) || 120,
-        });
+          save_channel: shouldSaveChannel,
+          channel_id: state.editingChannelId || undefined,
+          channel_name: channelName || undefined,
+          channel: shouldSaveChannel ? (state.editingChannelId || undefined) : null,
+        };
+        const savedRes = await api("PUT", "/api/settings", payload);
         if (inlineKey) $("setApiKeyVal").value = "";
         applyTheme($("setTheme").value);
         state.lang = $("setLang").value;
         localStorage.setItem("fh4w_lang", state.lang);
         applyI18n();
-        await loadState();
-        populateSettingsForm();
-        // If user is on an idle/empty active session, apply the new settings to it as well.
-        if (state.activeId && state.session && !state.session.running && !(state.session.timeline || []).length) {
-          await api("PATCH", `/api/sessions/${encodeURIComponent(state.activeId)}/config`, {
-            provider: $("setProvider").value,
-            api_base: $("setApiBase").value.trim(),
-            model: chosenModel,
-            api_key_env: $("setKeyEnv").value.trim() || null,
-            shell: $("setShell").value,
-            reasoning_effort: $("setEffort").value || null,
-          }).catch(() => {});
-          await openSession(state.activeId);
+        await loadState({ refreshForm: false });
+
+        let protoMismatch = false;
+        if (state.activeId && state.session && !state.session.running) {
+          const effModel = chosenModel || savedRes.channel?.model || "";
+          const patch = savedRes.channel
+            ? {
+                channel: savedRes.channel.id,
+                shell: $("setShell").value,
+                reasoning_effort: $("setEffort").value || null,
+              }
+            : {
+                channel: null,
+                provider,
+                api_base: apiBase,
+                api_key_env: savedRes.settings?.api_key_env ?? keyEnv,
+                shell: $("setShell").value,
+                reasoning_effort: $("setEffort").value || null,
+              };
+          if (effModel) patch.model = effModel;
+          const r = await patchSessionCfg(patch, { quiet: true });
+          if (r.ok) {
+            await openSession(state.activeId);
+          } else if (r.status === 409) {
+            protoMismatch = true;
+          }
+        } else {
+          syncComposerFromCfg(savedRes.settings || state.app?.settings);
+          updateMissingKeyBanner(savedRes.settings || state.app?.settings);
         }
-        $("settingsMsg").textContent = state.lang === "zh" ? "✓ 已保存" : "✓ Saved";
-        toast(state.lang === "zh" ? "设置已保存" : "Settings saved");
+
+        $("settingsModal").classList.add("hidden");
+        const chLabel = savedRes.channel?.name;
+        if (protoMismatch) {
+          toast(state.lang === "zh"
+            ? `已保存${chLabel ? `渠道「${chLabel}」` : "设置"}；当前会话协议不同，点「新建会话」即可生效`
+            : `Saved${chLabel ? ` channel "${chLabel}"` : ""}; start a new chat to switch protocol`);
+        } else if (chLabel) {
+          toast(state.lang === "zh" ? `已保存并切换到渠道「${chLabel}」` : `Saved & switched to "${chLabel}"`);
+        } else {
+          toast(state.lang === "zh" ? "设置已保存" : "Settings saved");
+        }
+
+        const eff = savedRes.settings || state.app?.settings || {};
+        if (eff.api_base) {
+          fetchModels({
+            channel: eff.channel || undefined,
+            preset: eff.preset || undefined,
+            api_base: eff.api_base,
+            provider: eff.provider,
+            api_key_env: eff.api_key_env,
+            silent: true,
+          });
+        }
       } catch (err) { toast(err.message); }
     };
 
@@ -1233,7 +1612,14 @@
     // Silently fetch models from configured endpoint so the composer dropdown is ready immediately.
     const s = state.app?.settings || {};
     if (s.api_base) {
-      fetchModels({ api_base: s.api_base, provider: s.provider, api_key_env: s.api_key_env, silent: true });
+      fetchModels({
+        channel: s.channel || undefined,
+        preset: s.preset || undefined,
+        api_base: s.api_base,
+        provider: s.provider,
+        api_key_env: s.api_key_env,
+        silent: true,
+      });
     }
   }
 

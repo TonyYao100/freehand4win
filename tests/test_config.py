@@ -50,6 +50,42 @@ class TestConfigAndDPAPI(unittest.TestCase):
         self.assertEqual(config.base_model("openrouter/claude-opus-5-5"), "claude-opus-5-5")
         self.assertEqual(config.base_model("gw-gpt-6-astra@team"), "gpt-6-astra")
 
+    def test_case_insensitive_key_and_channel_crud(self) -> None:
+        config.save_key("my_gateway_key", "sk-aigw-123")
+        self.assertEqual(config.api_key("my_gateway_key"), "sk-aigw-123")
+        self.assertEqual(config.api_key("MY_GATEWAY_KEY"), "sk-aigw-123")
+
+        ch1 = config.upsert_channel({
+            "name": "TokenHub",
+            "preset": "openai",
+            "provider": config.CHAT,
+            "api_base": "https://token-hub.example.com/v1/",
+            "api_key_env": "my_gateway_key",
+            "model": "gpt-6.3-astra",
+        })
+        self.assertEqual(ch1["api_base"], "https://token-hub.example.com/v1")
+        self.assertEqual(ch1["api_key_env"], "MY_GATEWAY_KEY")
+        self.assertEqual(len(config.load_channels()), 1)
+
+        # Updating by same name updates in place rather than duplicating
+        ch1_upd = config.upsert_channel({
+            "name": "TokenHub",
+            "provider": config.CHAT,
+            "api_base": "https://token-hub.example.com/v1",
+            "api_key_env": "MY_GATEWAY_KEY",
+            "model": "gpt-6.4-astra",
+        })
+        self.assertEqual(ch1_upd["id"], ch1["id"])
+        self.assertEqual(len(config.load_channels()), 1)
+        self.assertEqual(config.get_channel(ch1["id"])["model"], "gpt-6.4-astra")
+
+        cfg = config.apply_channel(dict(config.DEFAULT_SETTINGS), ch1_upd)
+        self.assertEqual(cfg["channel"], ch1["id"])
+        self.assertEqual(cfg["api_base"], "https://token-hub.example.com/v1")
+
+        self.assertTrue(config.delete_channel(ch1["id"]))
+        self.assertEqual(config.load_channels(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

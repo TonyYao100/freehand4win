@@ -70,12 +70,60 @@ def _git_bash() -> str | None:
     return None
 
 
+def _is_windowsapps(path: str) -> bool:
+    norm = path.replace("/", "\\").lower()
+    return "\\windowsapps\\" in norm
+
+
+def _find_pwsh(*, allow_third_party_windowsapps: bool = False) -> str | None:
+    """Locate pwsh.exe, preferring standard installs over ephemeral WindowsApps sandbox bundles."""
+    std_candidates: list[Path] = []
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        base = os.environ.get(env)
+        if base:
+            std_candidates.append(Path(base) / "PowerShell" / "7" / "pwsh.exe")
+    for c in std_candidates:
+        if c.is_file():
+            return str(c)
+
+    winapps_ms: str | None = None
+    winapps_other: str | None = None
+    exe_names = ("pwsh.exe", "pwsh.EXE", "pwsh") if os.name == "nt" else ("pwsh",)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        d = entry.strip().strip('"')
+        if not d:
+            continue
+        for name in exe_names:
+            cand = Path(d) / name
+            try:
+                if not cand.is_file():
+                    continue
+            except OSError:
+                continue
+            s = str(cand)
+            if not _is_windowsapps(s):
+                return s
+            if "microsoft.powershell" in s.lower():
+                winapps_ms = winapps_ms or s
+            else:
+                winapps_other = winapps_other or s
+
+    if winapps_ms:
+        return winapps_ms
+    if allow_third_party_windowsapps and winapps_other:
+        return winapps_other
+    found = shutil.which("pwsh")
+    if found and (allow_third_party_windowsapps or not _is_windowsapps(found) or "microsoft.powershell" in found.lower()):
+        return found
+    return None
+
+
 def resolve(setting: str | None = None) -> Shell:
     """The shell named by *setting* (auto | powershell | pwsh | cmd | bash, or a path to one of them)."""
     want = (setting or "auto").strip()
     low = want.lower()
     if low in ("auto", ""):
-        pwsh = shutil.which("pwsh")
+        pwsh = _find_pwsh(allow_third_party_windowsapps=False)
         if pwsh:
             return Shell("pwsh", pwsh, "PowerShell 7 (pwsh)")
         low = "powershell"
@@ -84,7 +132,7 @@ def resolve(setting: str | None = None) -> Shell:
             os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
         return Shell("powershell", exe, "Windows PowerShell 5.1")
     if low == "pwsh":
-        exe = shutil.which("pwsh")
+        exe = _find_pwsh(allow_third_party_windowsapps=True)
         if not exe:
             raise ValueError("pwsh (PowerShell 7) is not installed; use shell=powershell or install it")
         return Shell("pwsh", exe, "PowerShell 7 (pwsh)")
@@ -171,8 +219,27 @@ def run(shell: Shell, command: str, cwd: str, timeout: float, outfile: Path, env
     argv = argv_for(shell, command, outfile)
     t0 = time.monotonic()
     with open(outfile, "wb") as f:
-        p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             env=child_env(env), creationflags=CREATE_NEW_PROCESS_GROUP)
+        try:
+            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 env=child_env(env), creationflags=CREATE_NEW_PROCESS_GROUP)
+        except FileNotFoundError as exc:
+            if shell.kind == "pwsh":
+                fallback = resolve("powershell")
+                if fallback.exe.lower() != shell.exe.lower():
+                    fb_argv = [fallback.exe, *argv[1:]]
+                    try:
+                        p = subprocess.Popen(fb_argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+                                             stdin=subprocess.DEVNULL, env=child_env(env),
+                                             creationflags=CREATE_NEW_PROCESS_GROUP)
+                        shell.kind, shell.exe, shell.label = fallback.kind, fallback.exe, fallback.label
+                    except FileNotFoundError as exc2:
+                        raise FileNotFoundError(
+                            f"{exc2} (shell executable not found: {argv[0]}; fallback failed: {fb_argv[0]})"
+                        ) from None
+                else:
+                    raise FileNotFoundError(f"{exc} (shell executable not found: {argv[0]})") from None
+            else:
+                raise FileNotFoundError(f"{exc} (shell executable not found: {argv[0]})") from None
         if on_start:
             on_start(p)
         deadline = t0 + timeout

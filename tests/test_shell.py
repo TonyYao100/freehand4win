@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from freehand4win import shell
 
@@ -98,6 +99,46 @@ class TestWindowsShell(unittest.TestCase):
     def test_invalid_shell_raises(self) -> None:
         with self.assertRaises(ValueError):
             shell.resolve("nonexistent_shell_xyz")
+
+    def test_auto_skips_third_party_windowsapps_pwsh(self) -> None:
+        fake_codex = self.root / "WindowsApps" / "OpenAI.CodexPrimaryRuntime" / "pwsh.exe"
+        fake_codex.parent.mkdir(parents=True)
+        fake_codex.write_bytes(b"")
+        fake_std = self.root / "ProgramFiles" / "PowerShell" / "7" / "pwsh.exe"
+        fake_std.parent.mkdir(parents=True)
+        fake_std.write_bytes(b"")
+
+        # Prefers standard ProgramFiles\PowerShell\7 over WindowsApps earlier in PATH
+        env_both = {
+            "ProgramFiles": str(self.root / "ProgramFiles"),
+            "ProgramW6432": "",
+            "ProgramFiles(x86)": "",
+            "PATH": f"{fake_codex.parent}{os.pathsep}{fake_std.parent}",
+        }
+        with mock.patch.dict(os.environ, env_both, clear=False):
+            sh = shell.resolve("auto")
+            self.assertEqual(Path(sh.exe).resolve(), fake_std.resolve())
+
+        # If ONLY a third-party WindowsApps pwsh exists, auto falls back to Windows PowerShell 5.1
+        env_only_codex = {
+            "ProgramFiles": str(self.root / "empty_pf"),
+            "ProgramW6432": "",
+            "ProgramFiles(x86)": "",
+            "PATH": str(fake_codex.parent),
+        }
+        with mock.patch.dict(os.environ, env_only_codex, clear=False):
+            with mock.patch("freehand4win.shell.shutil.which", side_effect=lambda name: str(fake_codex) if name == "pwsh" else None):
+                sh = shell.resolve("auto")
+                self.assertEqual(sh.kind, "powershell")
+
+    def test_pwsh_missing_exe_falls_back_to_powershell(self) -> None:
+        broken = shell.Shell("pwsh", str(self.root / "gone_pwsh.exe"), "PowerShell 7 (pwsh)")
+        out = self.root / "fallback.txt"
+        rc, killed, _ = shell.run(broken, "Write-Output 'fallback_ok'", str(self.root), 15, out, dict(os.environ))
+        self.assertEqual(rc, 0)
+        self.assertFalse(killed)
+        self.assertEqual(broken.kind, "powershell")
+        self.assertIn("fallback_ok", shell.decode(out.read_bytes()))
 
 
 if __name__ == "__main__":

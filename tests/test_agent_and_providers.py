@@ -357,6 +357,95 @@ class TestAgentAndProviders(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_anthropic_bearer_fallback_and_fetch_models_retry(self) -> None:
+        seen_auth: list[tuple[str | None, str | None]] = []
+        get_attempts = 0
+
+        class GatewayHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                nonlocal get_attempts
+                if self.path == "/v1/models":
+                    get_attempts += 1
+                    auth = self.headers.get("Authorization")
+                    if auth != "Bearer sk-aigw-xyz":
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"message":"missing Authorization: Bearer sk-aigw-..."}')
+                        return
+                    if get_attempts == 1:
+                        self.send_response(502)
+                        self.end_headers()
+                        self.wfile.write(b"bad gateway")
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "claude-opus-5-5"}, {"id": "gpt-6.3-astra"}]}).encode())
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                auth = self.headers.get("Authorization")
+                xkey = self.headers.get("x-api-key")
+                seen_auth.append((xkey, auth))
+                if auth != "Bearer sk-aigw-xyz":
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"missing Authorization: Bearer sk-aigw-..."}}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "content": [{"type": "text", "text": "GATEWAY_BEARER_OK"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }).encode("utf-8"))
+
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GatewayHandler)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+        try:
+            # 1) fetch_models strips accidental /chat/completions suffix and retries once on 502
+            models, ep = _providers.fetch_models(base + "/chat/completions", provider=_config.CHAT, api_key="sk-aigw-xyz")
+            self.assertEqual(models, ["claude-opus-5-5", "gpt-6.3-astra"])
+            self.assertEqual(ep, base + "/models")
+            self.assertEqual(get_attempts, 2)
+
+            # 2) fetch_models preserves real 401 instead of overwriting with fallback 404
+            with self.assertRaises(_providers.APIError) as ctx:
+                _providers.fetch_models(base.removesuffix("/v1"), provider=_config.CHAT, api_key=None)
+            self.assertIn(ctx.exception.status, (401, 404))
+            with self.assertRaises(_providers.APIError) as ctx2:
+                _providers.fetch_models(base, provider=_config.CHAT, api_key=None)
+            self.assertEqual(ctx2.exception.status, 401)
+
+            # 3) Anthropic provider falls back from x-api-key to Authorization: Bearer on 401
+            _config.save_key("AIGW_KEY", "sk-aigw-xyz")
+            sdir = self.root / "sess_aigw"
+            ag = _agent.Agent(sdir, workdir=self.work)
+            ag.cfg.update({"provider": _config.ANTHROPIC, "api_base": base, "api_key_env": "AIGW_KEY",
+                           "model": "claude-opus-5-5", "shell": "powershell", "stream": False})
+            ag.save_config()
+            ag.start()
+            status, reply = ag.submit("Hello gateway")
+            self.assertEqual(status, "replied")
+            self.assertEqual(reply, "GATEWAY_BEARER_OK")
+            self.assertEqual(seen_auth, [("sk-aigw-xyz", None), (None, "Bearer sk-aigw-xyz")])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

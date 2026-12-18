@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,8 +64,25 @@ def _opener(agent: Any, url: str = "") -> urllib.request.OpenerDirector:
         def https_open(self, req: urllib.request.Request) -> Any:
             return self.do_open(SConn, req, context=ssl.create_default_context())
 
+    class SafeAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
+                             newurl: str) -> urllib.request.Request | None:
+            new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if new_req is None:
+                return None
+            old_p = urllib.parse.urlparse(req.full_url)
+            new_p = urllib.parse.urlparse(new_req.full_url)
+            same_host = (old_p.hostname or "").lower() == (new_p.hostname or "").lower()
+            no_downgrade = not (old_p.scheme == "https" and new_p.scheme == "http")
+            if same_host and no_downgrade:
+                for hk in ("Authorization", "x-api-key", "anthropic-version"):
+                    val = req.get_header(hk)
+                    if val and not new_req.has_header(hk):
+                        new_req.add_unredirected_header(hk, val)
+            return new_req
+
     # Remote calls honor HTTP(S)_PROXY and Windows Internet Options; local servers (e.g. Ollama) bypass the proxy.
-    handlers: list[Any] = [Handler, SHandler]
+    handlers: list[Any] = [SafeAuthRedirectHandler, Handler, SHandler]
     if _is_loopback(url):
         handlers.insert(0, urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers)
@@ -589,7 +607,19 @@ class Anthropic:
         if key:
             headers["x-api-key"] = key
         body = self.body(agent)
-        resp = post(agent, agent.cfg["api_base"].rstrip("/") + "/messages", headers, body)
+        url = agent.cfg["api_base"].rstrip("/") + "/messages"
+        try:
+            resp = post(agent, url, headers, body)
+        except APIError as exc:
+            if (
+                exc.status == 401
+                and key
+                and "api.anthropic.com" not in url.lower()
+                and any(tok in (exc.body or "").lower() for tok in ("authorization", "bearer"))
+            ):
+                resp = post(agent, url, {"anthropic-version": "2023-06-01", "Authorization": f"Bearer {key}"}, body)
+            else:
+                raise
         agent.set_response(resp)
         try:
             if not body["stream"]:
@@ -703,10 +733,18 @@ def _parse_model_ids(data: Any) -> list[str]:
     """Extract sorted unique model IDs from OpenAI / Anthropic / Ollama / generic /models responses."""
     raw_list: list[Any] = []
     if isinstance(data, dict):
-        if isinstance(data.get("data"), list):
-            raw_list = data["data"]
+        d = data.get("data")
+        if isinstance(d, list):
+            raw_list = d
+        elif isinstance(d, dict):
+            for k in ("data", "models", "list", "items"):
+                if isinstance(d.get(k), list):
+                    raw_list = d[k]
+                    break
         elif isinstance(data.get("models"), list):
             raw_list = data["models"]
+        elif isinstance(data.get("items"), list):
+            raw_list = data["items"]
     elif isinstance(data, list):
         raw_list = data
 
@@ -725,60 +763,103 @@ def _parse_model_ids(data: Any) -> list[str]:
     return ids
 
 
+def _normalize_models_base(api_base: str) -> str:
+    base = (api_base or "").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/responses", "/messages", "/models"):
+        if base.lower().endswith(suffix):
+            base = base[:-len(suffix)].rstrip("/")
+            break
+    return base
+
+
 def fetch_models(api_base: str, provider: str = CHAT, api_key: str | None = None,
                  extra_headers: dict[str, str] | None = None, timeout: float = 15.0) -> tuple[list[str], str]:
     """Fetch available model IDs from *api_base*. Returns (model_ids, endpoint_used)."""
-    base = (api_base or "").strip().rstrip("/")
+    base = _normalize_models_base(api_base)
     if not base:
         raise ValueError("API Base URL is empty")
 
     # Build candidate endpoints: standard /models, plus /v1/models fallback, plus Ollama /api/tags fallback.
-    candidates = [base + "/models"]
-    if not base.endswith("/v1") and not base.endswith("/v1beta/openai"):
+    candidates: list[str] = [base + "/models"]
+    low = base.lower()
+    if not low.endswith(("/v1", "/v1beta/openai", "/v4")):
         candidates.append(base + "/v1/models")
     parsed = urllib.parse.urlparse(base)
     origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
-    if origin and (parsed.port == 11434 or "ollama" in base.lower()):
+    if origin and (parsed.port == 11434 or "ollama" in low):
         candidates.append(origin + "/api/tags")
+    candidates = list(dict.fromkeys(candidates))
+
+    key = (api_key or "").strip() or None
 
     def _headers(auth_mode: str) -> dict[str, str]:
         h = {"Accept": "application/json", "User-Agent": "freehand4win"}
-        if api_key:
+        if key:
             if auth_mode == "anthropic":
-                h["x-api-key"] = api_key
+                h["x-api-key"] = key
                 h["anthropic-version"] = "2023-06-01"
-            else:
-                h["Authorization"] = f"Bearer {api_key}"
+            elif auth_mode == "bearer":
+                h["Authorization"] = f"Bearer {key}"
         if isinstance(extra_headers, dict):
             h.update({str(k): str(v) for k, v in extra_headers.items()})
         return h
 
-    auth_modes = ["anthropic", "bearer"] if provider == ANTHROPIC else ["bearer"]
+    if not key:
+        auth_modes = ["none"]
+    elif provider == ANTHROPIC:
+        auth_modes = ["anthropic", "bearer"]
+    else:
+        auth_modes = ["bearer", "anthropic"]
+
     last_err: Exception | None = None
     for url in candidates:
-        for mode in auth_modes:
-            req = urllib.request.Request(url, headers=_headers(mode), method="GET")
-            try:
-                with _opener(None, url).open(req, timeout=timeout) as resp:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                data = json.loads(raw)
-                models = _parse_model_ids(data)
-                if models:
-                    return models, url
-                last_err = RuntimeError(f"Endpoint {url} returned no models")
-            except urllib.error.HTTPError as exc:
+        stop_candidates = False
+        for idx_m, mode in enumerate(auth_modes):
+            for attempt in range(2):
+                req = urllib.request.Request(url, headers=_headers(mode), method="GET")
                 try:
-                    detail = exc.read().decode("utf-8", errors="replace")[:300]
-                except Exception:  # noqa: BLE001
-                    detail = str(exc)
-                last_err = APIError(exc.code, detail)
-                if exc.code in (401, 403) and mode != auth_modes[-1]:
-                    continue
-                if exc.code != 404:
+                    with _opener(None, url).open(req, timeout=timeout) as resp:
+                        raw = resp.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw)
+                    models = _parse_model_ids(data)
+                    if models:
+                        return models, url
+                    last_err = RuntimeError(f"Endpoint {url} returned no models")
                     break
-            except Exception as exc:  # noqa: BLE001
-                last_err = exc
+                except urllib.error.HTTPError as exc:
+                    try:
+                        detail = exc.read().decode("utf-8", errors="replace")[:300]
+                    except Exception:  # noqa: BLE001
+                        detail = str(exc)
+                    last_err = APIError(exc.code, detail)
+                    if exc.code in (429, 502, 503, 504) and attempt == 0:
+                        time.sleep(0.35)
+                        continue
+                    if exc.code in (401, 403):
+                        if idx_m < len(auth_modes) - 1:
+                            break  # try next auth mode on same URL
+                        stop_candidates = True
+                        break
+                    if exc.code != 404:
+                        stop_candidates = True
+                    break
+                except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError) as exc:
+                    last_err = exc
+                    if attempt == 0:
+                        time.sleep(0.35)
+                        continue
+                    stop_candidates = True
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                    stop_candidates = True
+                    break
+            if stop_candidates:
                 break
+            if isinstance(last_err, APIError) and last_err.status == 404:
+                break  # try next candidate URL
+        if stop_candidates:
+            break
 
     if last_err:
         raise last_err

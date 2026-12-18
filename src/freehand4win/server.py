@@ -419,23 +419,32 @@ class WebApp:
 
                 if path == "/api/state":
                     settings = _config.load_settings()
+                    channels = settings.get("channels") or []
                     saved = set(_config.saved_keys())
                     key_status: dict[str, str] = {}
+                    candidate_envs: list[str] = []
                     for p in _config.PRESETS.values():
-                        env = p.get("api_key_env")
-                        if env:
-                            if os.environ.get(env):
-                                key_status[env] = "env"
-                            elif env in saved:
-                                key_status[env] = "dpapi"
-                            else:
-                                key_status[env] = "missing"
+                        if p.get("api_key_env"):
+                            candidate_envs.append(str(p["api_key_env"]))
+                    for ch in channels:
+                        if ch.get("api_key_env"):
+                            candidate_envs.append(str(ch["api_key_env"]))
+                    if settings.get("api_key_env"):
+                        candidate_envs.append(str(settings["api_key_env"]))
+                    for env in dict.fromkeys(e.strip().upper() for e in candidate_envs if e and str(e).strip()):
+                        if os.environ.get(env):
+                            key_status[env] = "env"
+                        elif env in saved or _config.api_key(env):
+                            key_status[env] = "dpapi"
+                        else:
+                            key_status[env] = "missing"
                     for env in saved:
                         key_status.setdefault(env, "dpapi")
                     self._send_json(200, {
                         "version": __version__,
                         "default_cwd": str(app.default_cwd),
                         "settings": settings,
+                        "channels": channels,
                         "presets": _config.PRESETS,
                         "provider_types": list(_config.PROVIDER_TYPES),
                         "key_status": key_status,
@@ -610,15 +619,21 @@ class WebApp:
                     sdir = _session.new_session_dir(work)
                     ag = _agent.Agent(sdir, workdir=work)
                     settings = _config.load_settings()
-                    ag.cfg.update({k: v for k, v in settings.items() if k != "trusted"})
+                    ag.cfg.update({k: v for k, v in settings.items() if k not in ("trusted", "channels")})
                     ag.cfg["workdir"] = str(work)
-                    # Only apply a preset when switching away from the saved preset without an explicit api_base.
+                    req_channel = body.get("channel")
                     req_preset = body.get("preset")
-                    if req_preset and req_preset != settings.get("preset") and not body.get("api_base"):
+                    if req_channel:
+                        ch = _config.get_channel(str(req_channel))
+                        if ch:
+                            ag.cfg = _config.apply_channel(ag.cfg, ch)
+                    elif req_preset and (
+                        body.get("force_preset") or (req_preset != settings.get("preset") and not body.get("api_base"))
+                    ):
                         ag.cfg = _config.apply_preset(ag.cfg, str(req_preset))
                     for k in ("model", "shell", "reasoning_effort", "api_base", "api_key_env", "provider"):
                         if k in body and body[k] is not None:
-                            ag.cfg[k] = body[k]
+                            ag.cfg[k] = _config.normalize_env_name(body[k]) if k == "api_key_env" else body[k]
                     try:
                         _shell.resolve(ag.cfg.get("shell"))
                     except ValueError as exc:
@@ -635,11 +650,24 @@ class WebApp:
 
                 if path == "/api/models":
                     settings = _config.load_settings()
-                    api_base = str(body.get("api_base") or settings.get("api_base") or "").strip()
-                    provider = str(body.get("provider") or settings.get("provider") or _config.CHAT).strip()
-                    env_name = body.get("api_key_env") if "api_key_env" in body else settings.get("api_key_env")
+                    ch = _config.get_channel(body.get("channel")) if body.get("channel") else None
+                    base_src = ch or settings
+                    api_base = str(body.get("api_base") or base_src.get("api_base") or "").strip()
+                    provider = str(body.get("provider") or base_src.get("provider") or _config.CHAT).strip()
+                    if "api_key_env" in body:
+                        env_name = _config.normalize_env_name(body.get("api_key_env"))
+                    else:
+                        env_name = _config.normalize_env_name(base_src.get("api_key_env"))
                     raw_key = str(body.get("api_key") or "").strip()
-                    key = raw_key or (_config.api_key(str(env_name)) if env_name else None)
+                    if not raw_key and not env_name:
+                        preset_name = str(body.get("preset") or base_src.get("preset") or "")
+                        if preset_name != "ollama" and not _providers._is_loopback(api_base):
+                            fallback_env = _config.normalize_env_name(
+                                (_config.PRESETS.get(preset_name) or {}).get("api_key_env")
+                            )
+                            if fallback_env and _config.api_key(fallback_env):
+                                env_name = fallback_env
+                    key = raw_key or (_config.api_key(env_name) if env_name else None)
                     try:
                         models, endpoint = _providers.fetch_models(
                             api_base, provider=provider, api_key=key,
@@ -648,7 +676,57 @@ class WebApp:
                     except Exception as exc:  # noqa: BLE001
                         self._send_json(502, {"error": str(exc)})
                         return
-                    self._send_json(200, {"models": models, "endpoint": endpoint})
+                    self._send_json(200, {"models": models, "endpoint": endpoint, "key_env_used": env_name})
+                    return
+
+                if path == "/api/channels":
+                    api_base = str(body.get("api_base") or "").strip().rstrip("/")
+                    if not api_base:
+                        self._send_json(400, {"error": "API Base URL is required"})
+                        return
+                    provider = str(body.get("provider") or _config.CHAT).strip()
+                    if provider not in _config.PROVIDER_TYPES:
+                        self._send_json(400, {"error": f"invalid provider: {provider}"})
+                        return
+                    preset_name = str(body.get("preset") or "").strip() or None
+                    env_name = _config.normalize_env_name(body.get("api_key_env"))
+                    inline_key = str(body.get("api_key") or "").strip()
+                    ch_name = str(body.get("name") or "").strip()
+                    if not env_name and inline_key:
+                        slug = _config.channel_slug(ch_name, api_base).upper().replace("-", "_")
+                        env_name = f"CH_{slug}_API_KEY"
+                    elif not env_name and preset_name and preset_name != "ollama" and not _providers._is_loopback(api_base):
+                        fallback_env = _config.normalize_env_name(
+                            (_config.PRESETS.get(preset_name) or {}).get("api_key_env")
+                        )
+                        if fallback_env and _config.api_key(fallback_env):
+                            env_name = fallback_env
+                    if inline_key and env_name:
+                        _config.save_key(env_name, inline_key)
+                    saved_ch = _config.upsert_channel({
+                        "id": body.get("id"),
+                        "name": ch_name,
+                        "preset": preset_name,
+                        "provider": provider,
+                        "api_base": api_base,
+                        "api_key_env": env_name,
+                        "model": str(body.get("model") or "").strip(),
+                    })
+                    if body.get("activate", True):
+                        _config.save_settings({
+                            "channel": saved_ch["id"],
+                            "preset": saved_ch.get("preset") or _config.load_settings().get("preset"),
+                            "provider": saved_ch["provider"],
+                            "api_base": saved_ch["api_base"],
+                            "api_key_env": saved_ch.get("api_key_env"),
+                            "model": saved_ch.get("model") or _config.load_settings().get("model"),
+                        })
+                    self._send_json(200, {
+                        "ok": True,
+                        "channel": saved_ch,
+                        "channels": _config.load_channels(),
+                        "settings": _config.load_settings(),
+                    })
                     return
 
                 if path == "/api/keys":
@@ -766,27 +844,75 @@ class WebApp:
                 if path == "/api/settings":
                     settings = _config.load_settings()
                     updates: dict[str, Any] = {}
-                    if body.get("preset"):
+                    if body.get("channel") and not body.get("api_base"):
+                        ch = _config.get_channel(str(body["channel"]))
+                        if not ch:
+                            self._send_json(404, {"error": f"channel not found: {body['channel']}"})
+                            return
+                        applied = _config.apply_channel(settings, ch)
+                        for k in ("channel", "preset", "provider", "api_base", "api_key_env", "model"):
+                            updates[k] = applied.get(k)
+                    elif body.get("preset"):
                         applied = _config.apply_preset(settings, str(body["preset"]))
-                        for k in ("preset", "provider", "api_base", "api_key_env", "model"):
-                            updates[k] = applied[k]
+                        for k in ("channel", "preset", "provider", "api_base", "api_key_env", "model"):
+                            updates[k] = applied.get(k)
                     allowed = set(_config.DEFAULT_SETTINGS.keys())
                     for k, v in body.items():
-                        if k in allowed and k != "preset":
-                            updates[k] = v
+                        if k in allowed and k not in ("preset", "channel"):
+                            updates[k] = _config.normalize_env_name(v) if k == "api_key_env" else v
                     if "shell" in updates:
                         try:
                             _shell.resolve(str(updates["shell"]))
                         except ValueError as exc:
                             self._send_json(400, {"error": str(exc)})
                             return
-                    # Also encrypt & store API key if provided directly in the same Save request.
+                    eff_preset = str(updates.get("preset") or settings.get("preset") or "")
+                    eff_base = str(updates.get("api_base") or settings.get("api_base") or "").strip()
                     inline_key = str(body.get("api_key") or "").strip()
-                    key_env = str(updates.get("api_key_env") or settings.get("api_key_env") or "").strip().upper()
+                    has_env_update = "api_key_env" in updates
+                    key_env = _config.normalize_env_name(
+                        updates["api_key_env"] if has_env_update else settings.get("api_key_env")
+                    )
+                    if not key_env and eff_preset != "ollama" and not _providers._is_loopback(eff_base):
+                        preset_env = _config.normalize_env_name(
+                            (_config.PRESETS.get(eff_preset) or {}).get("api_key_env")
+                        )
+                        if inline_key:
+                            ch_name = str(body.get("channel_name") or "").strip()
+                            if ch_name:
+                                slug = _config.channel_slug(ch_name, eff_base).upper().replace("-", "_")
+                                key_env = f"CH_{slug}_API_KEY"
+                            else:
+                                key_env = preset_env or _config.normalize_env_name(settings.get("api_key_env")) or "OPENAI_API_KEY"
+                        elif preset_env and _config.api_key(preset_env):
+                            key_env = preset_env
+                    if (has_env_update or inline_key or body.get("save_channel")) and key_env is not None:
+                        updates["api_key_env"] = key_env
                     if inline_key and key_env:
                         _config.save_key(key_env, inline_key)
+
+                    saved_ch = None
+                    if body.get("save_channel") and eff_base:
+                        saved_ch = _config.upsert_channel({
+                            "id": body.get("channel_id") or body.get("channel"),
+                            "name": str(body.get("channel_name") or "").strip(),
+                            "preset": eff_preset if eff_preset in _config.PRESETS else None,
+                            "provider": str(updates.get("provider") or settings.get("provider") or _config.CHAT),
+                            "api_base": eff_base,
+                            "api_key_env": key_env,
+                            "model": str(updates.get("model") or settings.get("model") or "").strip(),
+                        })
+                        updates["channel"] = saved_ch["id"]
+                    elif "channel" in body and body.get("channel") is None:
+                        updates["channel"] = None
+
                     _config.save_settings(updates)
-                    self._send_json(200, {"ok": True, "settings": _config.load_settings()})
+                    self._send_json(200, {
+                        "ok": True,
+                        "settings": _config.load_settings(),
+                        "channels": _config.load_channels(),
+                        "channel": saved_ch,
+                    })
                     return
 
                 m = re.match(r"^/api/sessions/([^/]+)/transcript$", path)
@@ -839,7 +965,13 @@ class WebApp:
                     return
                 ag = runner.agent
                 updated = dict(ag.cfg)
-                if body.get("preset"):
+                if body.get("channel"):
+                    ch = _config.get_channel(str(body["channel"]))
+                    if not ch:
+                        self._send_json(404, {"error": f"channel not found: {body['channel']}"})
+                        return
+                    updated = _config.apply_channel(updated, ch)
+                elif body.get("preset"):
                     try:
                         updated = _config.apply_preset(updated, str(body["preset"]))
                     except ValueError as exc:
@@ -848,7 +980,9 @@ class WebApp:
                 for k in ("model", "provider", "api_base", "api_key_env", "reasoning_effort", "shell", "stream",
                           "shell_timeout_s", "max_turns"):
                     if k in body:
-                        updated[k] = body[k]
+                        updated[k] = _config.normalize_env_name(body[k]) if k == "api_key_env" else body[k]
+                if "channel" in body and body["channel"] is None:
+                    updated["channel"] = None
                 if updated["provider"] != ag.cfg["provider"] and ag.items:
                     self._send_json(409, {"error": "API format cannot change mid-session; start a new conversation"})
                     return
@@ -858,6 +992,7 @@ class WebApp:
                     self._send_json(400, {"error": str(exc)})
                     return
                 ag.cfg = updated
+                ag.provider = _providers.get(ag.cfg.get("provider"))
                 ag.save_config()
                 ag.load_prompt()
                 ag.save_meta()
@@ -869,6 +1004,19 @@ class WebApp:
                     return
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
+
+                m_ch = re.match(r"^/api/channels/([^/]+)$", path)
+                if m_ch:
+                    cid = urllib.parse.unquote(m_ch.group(1))
+                    if not _config.delete_channel(cid):
+                        self._send_json(404, {"error": "channel not found"})
+                        return
+                    self._send_json(200, {
+                        "ok": True,
+                        "channels": _config.load_channels(),
+                        "settings": _config.load_settings(),
+                    })
+                    return
 
                 m_key = re.match(r"^/api/keys/([^/]+)$", path)
                 if m_key:

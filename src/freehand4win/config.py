@@ -6,6 +6,8 @@ import base64
 import ctypes
 import json
 import os
+import re
+import urllib.parse
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,7 @@ PROVIDER_TYPES = (RESPONSES, ANTHROPIC, CHAT)
 DEFAULT_SETTINGS: dict[str, Any] = {
     **PRESETS["openai"],
     "preset": "openai",
+    "channel": None,
     "reasoning_effort": "high",
     "shell": "auto",
     "shell_timeout_s": 120,
@@ -90,6 +93,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 SETTINGS_DOC: dict[str, str] = {
     "preset": "the provider preset the settings came from: " + ", ".join(PRESETS),
+    "channel": "active saved custom channel id (from channels list), or null",
     "provider": "openai-responses | anthropic | openai-chat: the API, and the format of transcript.json",
     "api_base": "the API base URL including the version, e.g. https://api.openai.com/v1",
     "api_key_env": "the environment variable holding the API key (or a key saved with `freehand4win login`)",
@@ -122,10 +126,15 @@ def load_settings() -> dict[str, Any]:
     data = read_json(settings_path(), {})
     out = dict(DEFAULT_SETTINGS)
     if isinstance(data, dict):
-        out.update({k: v for k, v in data.items() if not k.startswith("_")})
+        out.update({k: v for k, v in data.items() if not k.startswith("_") and k not in ("trusted", "channels")})
         out["trusted"] = data.get("trusted") or []
+        raw_channels = data.get("channels")
+        out["channels"] = [c for c in raw_channels if isinstance(c, dict) and c.get("id")] if isinstance(raw_channels, list) else []
     else:
         out["trusted"] = []
+        out["channels"] = []
+    if isinstance(out.get("api_key_env"), str):
+        out["api_key_env"] = out["api_key_env"].strip().upper() or None
     return out
 
 
@@ -133,17 +142,147 @@ def save_settings(updates: dict[str, Any]) -> None:
     data = read_json(settings_path(), {})
     if not isinstance(data, dict):
         data = {}
-    data.update(updates)
+    clean = dict(updates)
+    if "api_key_env" in clean and isinstance(clean["api_key_env"], str):
+        clean["api_key_env"] = clean["api_key_env"].strip().upper() or None
+    data.update(clean)
     data["_doc"] = SETTINGS_DOC
     write_json(settings_path(), data)
 
 
+def normalize_env_name(env_name: str | None) -> str | None:
+    if not isinstance(env_name, str):
+        return None
+    val = env_name.strip().upper()
+    return val or None
+
+
+def channel_slug(name: str, api_base: str = "") -> str:
+    raw = (name or "").strip()
+    if not raw and api_base:
+        parsed = urllib.parse.urlparse(api_base.strip())
+        raw = parsed.hostname or parsed.netloc or api_base
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
+    if not slug:
+        # Preserve non-ASCII channel names deterministically via short hex hash if ASCII slug is empty
+        import hashlib
+        slug = "ch-" + hashlib.sha1((raw or api_base or "channel").encode("utf-8")).hexdigest()[:8]
+    return slug[:36]
+
+
+def load_channels() -> list[dict[str, Any]]:
+    return list(load_settings().get("channels") or [])
+
+
+def get_channel(channel_id: str | None) -> dict[str, Any] | None:
+    if not channel_id:
+        return None
+    target = str(channel_id).strip()
+    for ch in load_channels():
+        if ch.get("id") == target:
+            return dict(ch)
+    for ch in load_channels():
+        if str(ch.get("name") or "").strip().lower() == target.lower():
+            return dict(ch)
+    return None
+
+
+def upsert_channel(channel: dict[str, Any]) -> dict[str, Any]:
+    channels = load_channels()
+    api_base = str(channel.get("api_base") or "").strip().rstrip("/")
+    provider = str(channel.get("provider") or CHAT).strip()
+    if provider not in PROVIDER_TYPES:
+        provider = CHAT
+    raw_name = str(channel.get("name") or "").strip()
+    if not raw_name:
+        parsed = urllib.parse.urlparse(api_base)
+        raw_name = parsed.hostname or api_base or "Custom Channel"
+    env_name = normalize_env_name(channel.get("api_key_env"))
+    model = str(channel.get("model") or "").strip()
+    preset = channel.get("preset")
+    req_id = str(channel.get("id") or "").strip()
+
+    idx = -1
+    if req_id:
+        for i, c in enumerate(channels):
+            if c.get("id") == req_id:
+                idx = i
+                break
+    if idx < 0:
+        for i, c in enumerate(channels):
+            if str(c.get("name") or "").strip().lower() == raw_name.lower():
+                idx = i
+                req_id = str(c.get("id") or "")
+                break
+    if idx < 0 and api_base:
+        for i, c in enumerate(channels):
+            if str(c.get("api_base") or "").strip().rstrip("/").lower() == api_base.lower() and c.get("provider") == provider:
+                idx = i
+                req_id = str(c.get("id") or "")
+                break
+
+    if not req_id:
+        base_id = channel_slug(raw_name, api_base)
+        existing_ids = {str(c.get("id") or "") for c in channels}
+        req_id = base_id
+        n = 2
+        while req_id in existing_ids:
+            req_id = f"{base_id}-{n}"
+            n += 1
+
+    entry: dict[str, Any] = {
+        "id": req_id,
+        "name": raw_name,
+        "provider": provider,
+        "api_base": api_base,
+        "api_key_env": env_name,
+        "model": model,
+        "preset": preset if preset in PRESETS else None,
+    }
+    if idx >= 0:
+        channels[idx] = entry
+    else:
+        channels.append(entry)
+    save_settings({"channels": channels})
+    return entry
+
+
+def delete_channel(channel_id: str) -> bool:
+    channels = load_channels()
+    kept = [c for c in channels if c.get("id") != channel_id]
+    if len(kept) == len(channels):
+        return False
+    updates: dict[str, Any] = {"channels": kept}
+    if load_settings().get("channel") == channel_id:
+        updates["channel"] = None
+    save_settings(updates)
+    return True
+
+
+def apply_channel(cfg: dict[str, Any], ch: dict[str, Any]) -> dict[str, Any]:
+    out = dict(cfg)
+    out["channel"] = ch.get("id")
+    if ch.get("preset") in PRESETS:
+        out["preset"] = ch["preset"]
+    if ch.get("provider") in PROVIDER_TYPES:
+        out["provider"] = ch["provider"]
+    if ch.get("api_base"):
+        out["api_base"] = ch["api_base"]
+    out["api_key_env"] = normalize_env_name(ch.get("api_key_env"))
+    if ch.get("model"):
+        out["model"] = ch["model"]
+    return out
+
+
 def apply_preset(cfg: dict[str, Any], name: str) -> dict[str, Any]:
-    """*cfg* switched to preset *name*, or to a bare provider type (which keeps the address and key)."""
+    """*cfg* switched to preset *name*, a saved channel id, or a bare provider type."""
     if name in PRESETS:
-        return {**cfg, **PRESETS[name], "preset": name}
+        return {**cfg, **PRESETS[name], "preset": name, "channel": None}
     if name in PROVIDER_TYPES:
         return {**cfg, "provider": name, "preset": None}
+    ch = get_channel(name)
+    if ch:
+        return apply_channel(cfg, ch)
     raise ValueError(f"unknown provider {name!r}: use one of {', '.join(list(PRESETS) + list(PROVIDER_TYPES))}")
 
 
@@ -173,23 +312,33 @@ def _auth_path() -> Path:
 
 
 def save_key(env_name: str, key: str) -> None:
+    norm = env_name.strip().upper()
+    if not norm:
+        raise ValueError("env_name cannot be empty")
     data = read_json(_auth_path(), {})
     keys = data.setdefault("keys", {}) if isinstance(data, dict) else {}
+    for existing in list(keys):
+        if existing != norm and existing.upper() == norm:
+            del keys[existing]
     try:
-        keys[env_name] = "dpapi:" + base64.b64encode(_dpapi(key.encode("utf-8"), True)).decode("ascii")
+        keys[norm] = "dpapi:" + base64.b64encode(_dpapi(key.strip().encode("utf-8"), True)).decode("ascii")
     except Exception:  # noqa: BLE001  (not Windows, or DPAPI unavailable: the file is still only the user's)
-        keys[env_name] = "plain:" + key
+        keys[norm] = "plain:" + key.strip()
     write_json(_auth_path(), {"keys": keys})
 
 
 def delete_key(env_name: str) -> bool:
+    norm = env_name.strip().upper()
     data = read_json(_auth_path(), {})
     keys = data.get("keys", {}) if isinstance(data, dict) else {}
-    if env_name in keys:
-        del keys[env_name]
+    removed = False
+    for existing in list(keys):
+        if existing == env_name or existing.upper() == norm:
+            del keys[existing]
+            removed = True
+    if removed:
         write_json(_auth_path(), {"keys": keys})
-        return True
-    return False
+    return removed
 
 
 def saved_keys() -> list[str]:
@@ -201,17 +350,28 @@ def api_key(env_name: str | None) -> str | None:
     """The key in the environment variable *env_name*, else the one saved under that name with `login`."""
     if not env_name:
         return None
-    if os.environ.get(env_name):
-        return os.environ[env_name].strip()
+    raw_name = env_name.strip()
+    if not raw_name:
+        return None
+    norm = raw_name.upper()
+    for cand in (raw_name, norm):
+        if os.environ.get(cand):
+            return os.environ[cand].strip()
     data = read_json(_auth_path(), {})
-    stored = ((data.get("keys") or {}) if isinstance(data, dict) else {}).get(env_name)
+    keys = (data.get("keys") or {}) if isinstance(data, dict) else {}
+    stored = keys.get(raw_name) or keys.get(norm)
+    if stored is None:
+        for k, v in keys.items():
+            if isinstance(k, str) and k.upper() == norm:
+                stored = v
+                break
     if not isinstance(stored, str):
         return None
     if stored.startswith("plain:"):
-        return stored[6:]
+        return stored[6:].strip()
     if stored.startswith("dpapi:"):
         try:
-            return _dpapi(base64.b64decode(stored[6:]), False).decode("utf-8")
+            return _dpapi(base64.b64decode(stored[6:]), False).decode("utf-8").strip()
         except Exception:  # noqa: BLE001
             return None
     return None

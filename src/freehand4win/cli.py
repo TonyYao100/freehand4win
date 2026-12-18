@@ -333,7 +333,7 @@ def _open_agent(args: argparse.Namespace, cwd: Path, style: _Style, *, interacti
     is_existing = (sdir / ".state" / "meta.json").is_file()
     if not is_existing:
         settings = _config.load_settings()
-        ag.cfg.update({k: v for k, v in settings.items() if k != "trusted"})
+        ag.cfg.update({k: v for k, v in settings.items() if k not in ("trusted", "channels")})
         ag.cfg["workdir"] = str(cwd)
         ag.cfg = _resolve_overrides(args, ag.cfg)
         ag.save_config()
@@ -545,7 +545,7 @@ def _repl(ag: _agent.Agent, cwd: Path, args: argparse.Namespace, style: _Style, 
             if cmd == "/new":
                 ag = _agent.Agent(_session.new_session_dir(cwd), workdir=cwd)
                 settings = _config.load_settings()
-                ag.cfg.update({k: v for k, v in settings.items() if k != "trusted"})
+                ag.cfg.update({k: v for k, v in settings.items() if k not in ("trusted", "channels")})
                 ag.cfg["workdir"] = str(cwd)
                 ag.cfg = _resolve_overrides(args, ag.cfg)
                 ag.save_config()

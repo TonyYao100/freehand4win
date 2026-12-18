@@ -405,6 +405,7 @@ code, pre, textarea.transcript-editor, .mono {
   border: 1px solid var(--border); border-radius: 7px;
   padding: 4px 7px; font-size: 12px; outline: none;
 }
+.pill-channel-select { max-width: 175px; color: var(--text); font-weight: 500; }
 .pill-model-select { max-width: 210px; font-family: Consolas, monospace; color: var(--text); }
 .pill-input { width: 145px; font-family: Consolas, monospace; color: var(--text); }
 .model-fetch-status { font-size: 12px; color: var(--text-muted); margin: 4px 0 6px 180px; min-height: 16px; }
@@ -575,13 +576,40 @@ code, pre, textarea.transcript-editor, .mono {
   border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 13px;
 }
 .inline-row { display: flex; gap: 6px; }
+.channel-bar-wrap {
+  margin-bottom: 11px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+.channel-bar-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px;
+}
+.channel-bar-title { font-size: 12px; color: var(--text-dim); }
+.channel-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.channel-chip {
+  font-size: 12px; padding: 4px 9px; border-radius: 999px;
+  background: var(--bg-card); border: 1px solid var(--border); color: var(--text-dim);
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.channel-chip:hover { border-color: var(--border-strong); color: var(--text); background: var(--bg-hover); }
+.channel-chip.active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.channel-chip-del {
+  border: none; background: transparent; color: var(--text-muted);
+  cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1;
+}
+.channel-chip-del:hover { color: var(--red); }
+.channel-empty-hint { font-size: 11.5px; color: var(--text-muted); }
 .key-status-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .key-chip {
   font-size: 11px; padding: 3px 8px; border-radius: 999px;
   background: var(--bg-card); border: 1px solid var(--border);
   display: inline-flex; align-items: center; gap: 5px; font-family: Consolas, monospace;
+  cursor: pointer;
 }
+.key-chip:hover { border-color: var(--border-strong); }
 .key-chip.ok { border-color: var(--green); color: var(--green); }
+.key-chip.selected { box-shadow: 0 0 0 1px var(--accent); border-color: var(--accent); }
 .key-chip button { border: none; background: transparent; color: var(--text-muted); cursor: pointer; padding: 0; }
 .settings-msg { font-size: 12px; color: var(--green); }
 

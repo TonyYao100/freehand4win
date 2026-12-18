@@ -549,11 +549,20 @@ class Agent:
 
     # ---- model call with retries -------------------------------------------------------------------------------- #
     def call_model(self) -> dict[str, Any]:
-        env_name = self.cfg.get("api_key_env")
-        key = _config.api_key(str(env_name)) if env_name else None
+        env_name = _config.normalize_env_name(self.cfg.get("api_key_env"))
+        base = str(self.cfg.get("api_base") or "")
+        is_local = _providers._is_loopback(base)
+        if not env_name and not is_local and self.cfg.get("preset") != "ollama":
+            # Recover gracefully if settings were saved with blank api_key_env while preset's key exists.
+            ch = _config.get_channel(self.cfg.get("channel"))
+            cand = _config.normalize_env_name((ch or {}).get("api_key_env")) or _config.normalize_env_name(
+                (_config.PRESETS.get(str(self.cfg.get("preset") or "")) or {}).get("api_key_env")
+            )
+            if cand and _config.api_key(cand):
+                env_name = cand
+        key = _config.api_key(env_name) if env_name else None
         if env_name and not key:
-            base = str(self.cfg.get("api_base") or "")
-            if not any(h in base for h in ("localhost", "127.0.0.1", "::1")):
+            if not is_local:
                 raise _providers.APIError(
                     401,
                     f"Missing API key: set environment variable {env_name} or run `freehand4win login`.",

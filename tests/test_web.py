@@ -316,6 +316,129 @@ class TestWebUI(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_multi_channel_save_switch_and_blank_key_env_fallback(self) -> None:
+        import http.server
+
+        class AuthModelsHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                auth = self.headers.get("Authorization")
+                if self.path == "/ch1/v1/models":
+                    if auth != "Bearer sk-ch1-secret":
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"code":401,"message":"missing Authorization"}')
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "ch1-model-a"}]}).encode("utf-8"))
+                    return
+                if self.path == "/ch2/v1/models":
+                    if auth != "Bearer sk-ch2-secret":
+                        self.send_response(401)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"code":401,"message":"missing Authorization"}')
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "ch2-model-b"}]}).encode("utf-8"))
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AuthModelsHandler)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        base1 = f"http://127.0.0.1:{httpd.server_address[1]}/ch1/v1"
+        base2 = f"http://127.0.0.1:{httpd.server_address[1]}/ch2/v1"
+        try:
+            # 1) Save Channel 1 via PUT /api/settings with save_channel=True
+            c, res1 = _req(f"{self.base}/api/settings", "PUT", {
+                "preset": "openai",
+                "provider": "openai-chat",
+                "api_base": base1,
+                "model": "ch1-model-a",
+                "api_key_env": "CH1_API_KEY",
+                "api_key": "sk-ch1-secret",
+                "save_channel": True,
+                "channel_name": "Channel One",
+            }, self.tok)
+            self.assertEqual(c, 200)
+            ch1_id = res1["channel"]["id"]
+            self.assertEqual(res1["channel"]["name"], "Channel One")
+            self.assertEqual(res1["settings"]["channel"], ch1_id)
+
+            # 2) Save Channel 2 via POST /api/channels (auto-generates unique key env when omitted)
+            c, res2 = _req(f"{self.base}/api/channels", "POST", {
+                "name": "Channel Two",
+                "provider": "openai-chat",
+                "api_base": base2,
+                "api_key": "sk-ch2-secret",
+                "model": "ch2-model-b",
+                "activate": False,
+            }, self.tok)
+            self.assertEqual(c, 200)
+            ch2_id = res2["channel"]["id"]
+            self.assertEqual(len(res2["channels"]), 2)
+
+            # 3) GET /api/state lists both channels and their DPAPI keys
+            c, st = _req(f"{self.base}/api/state")
+            self.assertEqual(c, 200)
+            self.assertEqual([ch["id"] for ch in st["channels"]], [ch1_id, ch2_id])
+            self.assertEqual(st["key_status"]["CH1_API_KEY"], "dpapi")
+            self.assertEqual(st["key_status"][res2["channel"]["api_key_env"]], "dpapi")
+
+            # 4) Fetch models for each channel using its own credentials
+            c, m1 = _req(f"{self.base}/api/models", "POST", {"channel": ch1_id}, self.tok)
+            self.assertEqual(c, 200)
+            self.assertEqual(m1["models"], ["ch1-model-a"])
+            c, m2 = _req(f"{self.base}/api/models", "POST", {"channel": ch2_id}, self.tok)
+            self.assertEqual(c, 200)
+            self.assertEqual(m2["models"], ["ch2-model-b"])
+
+            # 5) Create session on Channel 1, then switch mid-session to Channel 2 via PATCH
+            c, created = _req(f"{self.base}/api/sessions", "POST", {
+                "workdir": str(self.work), "channel": ch1_id,
+            }, self.tok)
+            self.assertEqual(c, 201)
+            sid = created["id"]
+            c, d1 = _req(f"{self.base}/api/sessions/{sid}")
+            self.assertEqual(d1["cfg"]["api_base"], base1)
+            self.assertEqual(d1["cfg"]["channel"], ch1_id)
+
+            c, patched = _req(f"{self.base}/api/sessions/{sid}/config", "PATCH", {"channel": ch2_id}, self.tok)
+            self.assertEqual(c, 200)
+            self.assertEqual(patched["cfg"]["api_base"], base2)
+            self.assertEqual(patched["cfg"]["channel"], ch2_id)
+            self.assertEqual(patched["cfg"]["model"], "ch2-model-b")
+
+            # 6) Delete Channel 2 cleanly
+            c, del_res = _req(f"{self.base}/api/channels/{ch2_id}", "DELETE", token=self.tok)
+            self.assertEqual(c, 200)
+            self.assertEqual([ch["id"] for ch in del_res["channels"]], [ch1_id])
+
+            # 7) Screenshot regression: preset=openai with OPENAI_API_KEY saved, api_key_env sent as null
+            _config.save_key("OPENAI_API_KEY", "sk-ch1-secret")
+            with mock.patch("freehand4win.providers._is_loopback", return_value=False):
+                c, m_fb = _req(f"{self.base}/api/models", "POST", {
+                    "preset": "openai",
+                    "provider": "openai-chat",
+                    "api_base": base1,
+                    "api_key_env": None,
+                }, self.tok)
+                self.assertEqual(c, 200)
+                self.assertEqual(m_fb["models"], ["ch1-model-a"])
+                self.assertEqual(m_fb["key_env_used"], "OPENAI_API_KEY")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
